@@ -20917,6 +20917,8 @@ class _AnnotationScan:
         self.steps = 1_000_000
         self.remaining = 8 * 1024 * 1024
         self.owners = set()
+        self.listed_fields = set()
+        self.field_targets = {}
 
     def charge(self, size, path):
         self.remaining -= size
@@ -20945,10 +20947,16 @@ class _AnnotationScan:
             return (AnnotationIdentity(kind, ordered, None),)
         return tuple(AnnotationIdentity(kind, ordered, key) for key in self.field_names(item, path))
 
-    def action_target(self, item, path):
-        # Indirect targets are checked by the incoming edge and content
-        # checks. Strings must be checked before the walk skips scalars.
-        if _bookmark_ref(item) is not None:
+    def action_target(self, item, path, *, hide):
+        # Hide can name ordinary annotations. Field-only references must
+        # also occur in this view's actual field tree, which may be
+        # visited later. Never identify a dictionary by its name alone.
+        if (ref := _bookmark_ref(item)) is not None:
+            if not hide:
+                names = self.field_names(item, path, require_type="/Kids" not in item)
+                if not names or not names[1]:
+                    raise EngineFailure(FailureKind.FORMAT, f"unproved field target at {path}")
+                self.field_targets.setdefault(ref, path)
             return
         if not isinstance(item, pikepdf.String):
             raise EngineFailure(FailureKind.FORMAT, f"unproved field target at {path}")
@@ -21540,16 +21548,67 @@ def _reference_children(obj, catalog):
         yield from obj.items()
 
 
-def _selection_role(source, role, step, obj, scan, path):
-    """Distinguish action operands and field children even through aliases."""
-    if role == "targets":
-        scan.action_target(obj, path)
+class _FieldKids(NamedTuple):
+    # Including the owner in the visit key makes an aliased indirect
+    # array prove its child links separately for every owner.
+    owner: tuple[int, int]
+    listed: bool
+
+
+def _field_operand(action, step, obj):
+    if step == "/Fields":
+        return True
+    if step != "/F":
+        return False
+    kind = action.get("/S")
+    if _subtype_is(kind, b"ResetForm"):
+        return True
+    if not _subtype_is(kind, b"SubmitForm"):
+        return False
+    # SubmitForm normally uses /F for its file specification. A filename
+    # is not a field name. Do not excuse a field-shaped dictionary here.
+    if isinstance(obj, pikepdf.String):
+        return False
+    if isinstance(obj, pikepdf.Dictionary) and not any(
+        key in obj for key in ("/T", "/FT", "/Kids", "/Parent")
+    ):
+        return not any(key in obj for key in ("/F", "/UF", "/DOS", "/Mac", "/Unix"))
+    return True
+
+
+def _selection_role(source, role, step, obj, scan, path, catalog):
+    """Check incoming slots before deduplication, including through aliases."""
+    if isinstance(role, _FieldKids):
+        if (
+            not isinstance(obj, pikepdf.Dictionary)
+            or _bookmark_ref(obj.get("/Parent")) != role.owner
+        ):
+            raise EngineFailure(
+                FailureKind.FORMAT,
+                f"{path}/Parent: cannot exclude a removed field without a reciprocal link",
+            )
+        if role.listed and obj.is_indirect and ("/T" in obj or "/Kids" in obj):
+            scan.listed_fields.add(obj.objgen)
+        return "listed-field" if role.listed else "field"
+    if role == "roots":
+        if not isinstance(obj, pikepdf.Dictionary) or "/Parent" in obj:
+            raise EngineFailure(FailureKind.FORMAT, f"unproved field root at {path}")
+        if obj.is_indirect:
+            scan.listed_fields.add(obj.objgen)
+        return "listed-field"
+    if step == "/AcroForm" and source.objgen == catalog:
+        return "acroform"
+    if role == "acroform" and step == "/Fields":
+        return "roots"
+    if role in ("targets", "hide-targets"):
+        scan.action_target(obj, path, hide=role == "hide-targets")
     elif role == "action" and (
-        step == "/Fields" or (step == "/T" and _subtype_is(source.get("/S"), b"Hide"))
+        _field_operand(source, step, obj)
+        or (step == "/T" and _subtype_is(source.get("/S"), b"Hide"))
     ):
         if isinstance(obj, pikepdf.Array):
-            return "targets"
-        scan.action_target(obj, path)
+            return "hide-targets" if step == "/T" else "targets"
+        scan.action_target(obj, path, hide=step == "/T")
     elif step == "/AA":
         return "additional"
     elif (
@@ -21558,10 +21617,12 @@ def _selection_role(source, role, step, obj, scan, path):
         or (role == "action" and (step == "/Next" or isinstance(source, pikepdf.Array)))
     ):
         return "action"
-    elif step == "/Kids" and (role == "field" or "/FT" in source):
-        return "field-kids"
-    elif role == "field-kids":
-        return "field"
+    elif step == "/Kids" and (
+        role in ("field", "listed-field") or "/FT" in source or "/T" in source
+    ):
+        if not isinstance(obj, pikepdf.Array):
+            raise EngineFailure(FailureKind.FORMAT, f"invalid field children at {path}")
+        return _FieldKids(source.objgen, role == "listed-field")
     if isinstance(obj, pikepdf.Dictionary) and _subtype_is(obj.get("/Type"), b"Action"):
         return "action"
     return None
@@ -21627,7 +21688,7 @@ def _check_page_references(
                 raise EngineFailure(FailureKind.FORMAT, f"{path} names a removed destination")
         child_role = None
         if removed_fields:
-            child_role = _selection_role(source, role, step, obj, scan, path)
+            child_role = _selection_role(source, role, step, obj, scan, path, catalog)
         if not isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary, pikepdf.Array)):
             continue
         location = (*holder, step) if form_edges else ()
@@ -21682,7 +21743,11 @@ def _check_page_references(
             # A Hide action's /T is a target, unless the dictionary also
             # has a field role. A stray /Subtype cannot hide inherited /FT.
             hide = child_role == "action" and _subtype_is(obj.get("/S"), b"Hide")
-            if "/FT" in obj or child_role == "field" or ("/T" in obj and "/Kids" in obj):
+            if (
+                "/FT" in obj
+                or child_role in ("field", "listed-field")
+                or ("/T" in obj and "/Kids" in obj)
+            ):
                 scan.field_names(obj, path)
             elif "/T" in obj and ("/Parent" in obj or (not hide and "/Subtype" not in obj)):
                 scan.field_names(obj, path, require_type="/Subtype" in obj or hide)
@@ -21697,6 +21762,10 @@ def _check_page_references(
                 # removed annotation to compare against.
                 scan.charge(len(b"Widget"), path)
                 scan.field_names(obj, path)
+    if removed_fields:
+        for ref, path in scan.field_targets.items():
+            if ref not in scan.listed_fields:
+                raise EngineFailure(FailureKind.FORMAT, f"{path} is not a retained field")
     if owner_path is not None:
         raise EngineFailure(FailureKind.FORMAT, f"{owner_path} owns a widget on a removed page")
 

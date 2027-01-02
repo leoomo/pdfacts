@@ -5962,8 +5962,11 @@ pages. Before writing and on reopening, the session checks action
 targets, including /Fields in ResetForm and SubmitForm, /T in Hide
 and actions in /Next chains. A reference to a deleted field, a string
 matching its raw or strictly decoded full name, or an unreadable target
-prevents the edit. A Hide target can name a retained widget. The
-session does not rewrite these actions.
+prevents the edit. Strings match complete field names only. A
+field-only dictionary target must have a readable name and ancestry
+and be the retained field itself in /AcroForm /Fields or its tree.
+A Hide target can also refer to an ordinary annotation. The session
+does not rewrite these actions.
 
 Selection refuses /AcroForm/XFA. If a whole field would be removed, it
 also refuses a /Names/JavaScript tree or a JavaScript action under /A,
@@ -5987,7 +5990,9 @@ The reopened graph must contain no removed field, comparing both raw
 and decoded full names as for widgets. A match in either spelling can
 therefore prevent selection even for distinct fields. The session
 checks inherited field types through /Parent and follows field /Kids
-even when an extra /Subtype is present. It compares `fields()` and
+even when an extra /Subtype is present. Each field child must point
+back to the exact owner through /Parent. A shared /Kids array is
+checked for each owner. The session compares `fields()` and
 each kept page's `widgets()` with the projected input facts, including
 inherited types, values and flags, names, states and exports.
 Page and annotation positions, covering positions, kid indices and kid
