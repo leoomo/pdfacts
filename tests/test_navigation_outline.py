@@ -94,3 +94,13 @@ def test_non_ascii_uri_keeps_the_action_kind():
     items = read({**TREE, 9: TREE[9].replace(b"(https://example.invalid/)", b"<7880>")})
     assert items[3].target.kind.raw == b"URI"
     assert items[3].target.uri.reason is p.UnknownReason.INVALID
+
+
+def test_bookmark_matching_root_limits():
+    tree = {**TREE, 6: TREE[6].replace(b"/Dest /start", b"/Dest (key)")}
+    items = read(
+        tree,
+        b"/Outlines 5 0 R /Names << /Dests << /Limits [(key) (key)] "
+        b"/Names [(key) [3 0 R /Fit]] >> >>",
+    )
+    assert items[0].target.page_index == 0
