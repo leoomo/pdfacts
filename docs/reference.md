@@ -861,6 +861,14 @@ A colour of the device space: 0, 1, 3 or 4 components, each from 0 to 1.
 
 ## Navigation
 
+### links
+
+```python
+links(document: Document, page_index: int) -> tuple[Link, ...] | Unknown
+```
+
+The page's link annotations in /Annots order. No action is taken.
+
 ### page_labels
 
 ```python
@@ -868,6 +876,66 @@ page_labels(document: Document) -> tuple[str | Unknown, ...] | None | Unknown
 ```
 
 One printed label per page, or None if the catalog omits /PageLabels.
+
+### Link
+
+```python
+class Link:
+    ref: AnnotationRef
+    rect: Rect | Unknown
+    quads: tuple[Quad, ...] | None | Unknown
+    target: Destination | LinkAction | Unknown
+```
+
+A link annotation.
+
+- `ref`: Its position and identity.
+- `rect`: The rectangle in page user space.
+- `quads`: /QuadPoints in written order or None if absent.
+- `target`: The destination or inert action.
+
+### LinkAction
+
+```python
+class LinkAction:
+    kind: Name
+    uri: str | None | Unknown
+    destination: Destination | None | Unknown
+```
+
+An action reported without executing it.
+
+- `kind`: The action's /S name.
+- `uri`: The string for URI only.
+- `destination`: The destination for GoTo only.
+
+### Destination
+
+```python
+class Destination:
+    written: tuple[ObjectRef | Name | int | float | None, ...] | Name | bytes
+    page_index: int | Unknown | None
+    view: DestinationView | Unknown
+```
+
+A destination as written and as resolved.
+
+- `written`: Explicit array, name or raw string bytes.
+- `page_index`: From zero, or None for no page.
+- `view`: The resolved view in target user space.
+
+### DestinationView
+
+```python
+class DestinationView:
+    kind: str
+    parameters: tuple[float | None, ...]
+```
+
+How the viewer is asked to show the target page.
+
+- `kind`: XYZ, Fit, FitH, FitV, FitR, FitB, FitBH or FitBV.
+- `parameters`: In array order, with None for null.
 
 ## Annotations
 

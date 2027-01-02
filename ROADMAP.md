@@ -357,6 +357,8 @@ version 1.2.0 on 2027-01-02 (#721).
 
 ## 1.3 Navigation
 
+Read destinations and links in document order. Compare resolved targets
+with PDFium and report ambiguity without following any action.
 Read page labels without supplying fallback numbers.
 
 ## After 1.0

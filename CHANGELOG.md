@@ -8,6 +8,7 @@ From 1.0 onward a breaking change requires a new major version.
 
 ### Added
 
+- `links` reports inert actions and written and resolved destinations (#724).
 - `page_labels` reads printed labels without fallback numbering (#726).
 
 ## 1.2.0 (2027-01-02)
