@@ -253,7 +253,7 @@ def select_pages(
                 raise PageEditFailedError(detail="the input is encrypted")
         report, plan, expected = _project(source, op.page_indices, deadline)
         with source._access() as access:
-            access.check_selection_source(plan)
+            removed_annotations = access.check_selection_source(plan)
             written = access.write_selection(plan)
             digest = access.page_digest(plan)
     deadline()
@@ -261,7 +261,7 @@ def select_pages(
         if result.page_count != len(op.page_indices):
             raise PageEditFailedError(detail="wrong selected page count")
         with result._access() as access:
-            access.check_selection(plan.names)
+            access.check_selection(plan.names, removed_annotations)
             identity = Selection(tuple(range(result.page_count)), (), (), (), False)
             if access.page_digest(identity) != digest:
                 raise PageEditFailedError(detail="selected page content or resources changed")

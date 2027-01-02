@@ -24,6 +24,7 @@ from pdfacts.backends.protocols import (
     ActionScript,
     ActiveContent,
     AnnotationAppearance,
+    AnnotationIdentity,
     AnnotationView,
     AppearanceDrawing,
     AppearanceStreamRow,
@@ -339,14 +340,16 @@ class FeatureAccess:
     def catalog_targets(self) -> CatalogTargets:
         return _qpdf_call(self._page_editor().catalog_targets)
 
-    def check_selection_source(self, plan: Selection) -> None:
-        _qpdf_call(lambda: self._page_editor().check_selection_source(plan))
+    def check_selection_source(self, plan: Selection) -> frozenset[AnnotationIdentity]:
+        return _qpdf_call(lambda: self._page_editor().check_selection_source(plan))
 
     def write_selection(self, plan: Selection) -> bytes:
         return _qpdf_call(lambda: self._page_editor().write_selection(plan))
 
-    def check_selection(self, removed: tuple[bytes, ...]) -> None:
-        _qpdf_call(lambda: self._page_editor().check_selection(removed))
+    def check_selection(
+        self, removed: tuple[bytes, ...], annotations: frozenset[AnnotationIdentity]
+    ) -> None:
+        _qpdf_call(lambda: self._page_editor().check_selection(removed, annotations))
 
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes:
         return _qpdf_call(lambda: self._page_editor().write_geometry(rotations, crops))
