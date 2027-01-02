@@ -816,8 +816,15 @@ def test_names_identity_is_checked_before_writing(monkeypatch, owner, target):
 
 @pytest.mark.parametrize("owner", [False, True])
 @pytest.mark.parametrize("target", [4, 5])
-def test_identical_widget_or_field_entries_on_distinct_objects_are_allowed(owner, target):
-    out = edit(names_alias(owner=owner, target=target, shared=False), 0, 2)
+def test_distinct_containers_are_checked_by_annotation_content_on_reopen(owner, target):
+    data = names_alias(owner=owner, target=target, shared=False)
+    if not owner:
+        # Distinct objects pass source admission. A matching annotation
+        # in the saved file cannot be distinguished from a copied one.
+        with pytest.raises(p.PageEditFailedError, match="trailer/Root/Names.*matches"):
+            edit(data, 0, 2)
+        return
+    out = edit(data, 0, 2)
     assert out.carried == p.PageSelectionReport(
         page_map=(0, None, 1), removed_destinations=(b"x",) if target == 4 else ()
     )
@@ -893,4 +900,181 @@ def test_discarding_a_link_cannot_hide_its_identity_as_a_widget_owner():
         },
     )
     with pytest.raises(p.PageEditFailedError, match=r"/Annots\[0\]"):
+        edit(data, 0, 2)
+
+
+TEXT_NOTE = b"<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] >>"
+MERGED_WIDGET = b"<< /Type /Annot /Subtype /Widget /Rect [20 20 40 40] /FT /Tx /T (t) >>"
+
+
+def shared_slot(kind, sharing, deleted):
+    """Build the same sharing routes for each omitted page position."""
+    survivor = (deleted + 1) % 3
+    catalog = b""
+    extra = {}
+    annotations = {}
+    repeated = sharing == "repeated"
+    direct = sharing == "direct-in-indirect"
+    if kind == "array":
+        if direct:
+            # A direct array can be shared only through its page dictionary.
+            annotations[deleted] = b"/Annots [" + TEXT_NOTE + b"]"
+            catalog = b"/Other %d 0 R" % (3 + deleted)
+            path = "/Other"
+        else:
+            extra[9] = b"[]"
+            annotations[deleted] = b"/Annots 9 0 R"
+            if repeated:
+                catalog = b"/Other [9 0 R 9 0 R]"
+                path = r"/Other\[0\]"
+            else:
+                annotations[survivor] = b"/Annots 9 0 R"
+                path = "/Annots"
+    elif kind == "parent":
+        if direct:
+            extra[9] = b"<< /Subtype /Widget /Rect [20 20 40 40] /Parent << /T (t) /FT /Tx >> >>"
+            annotations[deleted] = b"/Annots [9 0 R]"
+        else:
+            # Only the grandparent is shared. The immediate field can be direct.
+            parent = b"<< /T (child) /Parent 9 0 R >>"
+            if not repeated:
+                extra[10] = parent
+                parent = b"10 0 R"
+            extra[9] = b"<< /T (root) >>"
+            annotations[deleted] = (
+                b"/Annots [<< /Subtype /Widget /Rect [20 20 40 40] /Parent " + parent + b" >>]"
+            )
+        refs = b"9 0 R 9 0 R" if repeated else b"9 0 R"
+        catalog = b"/AcroForm << /Fields [" + refs + b"] >>"
+        path = r"/AcroForm/Fields\[0\]"
+    else:
+        item = TEXT_NOTE if kind == "annotation" else MERGED_WIDGET
+        if direct:
+            extra[9] = b"[" + item + b"]"
+            annotations[deleted] = annotations[survivor] = b"/Annots 9 0 R"
+        else:
+            extra[9] = item
+            annotations[deleted] = b"/Annots [9 0 R]"
+            annotations[survivor] = b"/Annots [9 0 R 9 0 R]" if repeated else b"/Annots [9 0 R]"
+        path = "/Annots"
+    return document(catalog=catalog, annotations=annotations, extra=extra), path
+
+
+@pytest.mark.parametrize("deleted", [0, 1, 2])
+@pytest.mark.parametrize("sharing", ["indirect", "direct-in-indirect", "repeated"])
+@pytest.mark.parametrize("kind", ["array", "annotation", "widget", "parent"])
+def test_removed_slots_are_exclusive_before_writing(kind, sharing, deleted, monkeypatch):
+    data, path = shared_slot(kind, sharing, deleted)
+
+    def unexpected_write(*args):
+        pytest.fail("the writer received a shared slot")
+
+    monkeypatch.setattr(QpdfDocument, "write_selection", unexpected_write)
+    with pytest.raises(p.PageEditFailedError, match=path):
+        edit(data, *(i for i in range(3) if i != deleted))
+
+
+@pytest.mark.parametrize(
+    "catalog,path",
+    [
+        (b"/AcroForm << /Fields 9 0 R >>", "/AcroForm/Fields"),
+        (b"/AcroForm << /Fields [<< /Kids 9 0 R >>] >>", r"/Fields\[0\]/Kids"),
+        (b"/Names << /AP << /Names [(x) 9 0 R] >> >>", r"/Names/AP/Names\[1\]"),
+        (b"/Outlines 11 0 R", "/Outlines/First/Other"),
+        (b"/StructTreeRoot << /K 9 0 R >>", "/StructTreeRoot/K"),
+        (b"", "trailer/Extra"),
+    ],
+)
+def test_direct_widget_in_a_retained_array(catalog, path, monkeypatch):
+    data = document(
+        catalog=catalog,
+        annotations={1: b"/Annots 9 0 R"},
+        extra={
+            9: b"[" + MERGED_WIDGET + b"]",
+            11: b"<< /First 12 0 R /Last 12 0 R >>",
+            12: b"<< /Parent 11 0 R /Title (A) /Other 9 0 R >>",
+        },
+    )
+    if not catalog:
+        data = data.replace(b"/Root 1 0 R >>", b"/Root 1 0 R /Extra 9 0 R >>")
+    assert edit(data, 2, 1, 0).page_count == 3
+
+    def unexpected_write(*args):
+        pytest.fail("the original /Annots array reached the writer")
+
+    monkeypatch.setattr(QpdfDocument, "write_selection", unexpected_write)
+    with pytest.raises(p.PageEditFailedError, match=path):
+        edit(data, 0, 2)
+
+
+@pytest.mark.parametrize("deflate", [False, True])
+def test_shared_annotation_array_in_an_object_stream(deflate):
+    data = build_with_object_stream(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields 9 0 R >> >>",
+            2: b"<< /Type /Pages /Count 2 /MediaBox [0 0 300 400] /Kids [3 0 R 4 0 R] >>",
+            3: b"<< /Type /Page /Parent 2 0 R >>",
+            4: b"<< /Type /Page /Parent 2 0 R /Annots 9 0 R >>",
+        },
+        [(9, b"[" + MERGED_WIDGET + b"]")],
+        {9: 0},
+        1,
+        deflate=deflate,
+    )
+    with pytest.raises(p.PageEditFailedError, match="/AcroForm/Fields"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize(
+    "catalog,path",
+    [
+        (b"/AcroForm << /Fields [19 0 R] >>", "/AcroForm/Fields"),
+        (b"", "/Annots"),
+        (b"/Outlines 11 0 R", "/Outlines/First/Other"),
+        (b"/Names << /AP << /Names [(x) 19 0 R] >> >>", "/Names/AP/Names"),
+        (b"/StructTreeRoot << /K 19 0 R >>", "/StructTreeRoot/K"),
+    ],
+)
+@pytest.mark.parametrize("item", [MERGED_WIDGET, TEXT_NOTE])
+def test_reopen_refuses_a_renumbered_removed_annotation(monkeypatch, catalog, path, item):
+    data = document(annotations={1: b"/Annots [9 0 R]"}, extra={9: item})
+    changed = document(
+        1,
+        inherited=(),
+        catalog=catalog,
+        annotations=None if catalog else {0: b"/Annots [19 0 R]"},
+        extra={
+            19: item.replace(b"[20 20 40 40]", b"[20.0 20 40 40]"),
+            11: b"<< /First 12 0 R /Last 12 0 R >>",
+            12: b"<< /Parent 11 0 R /Title (A) /Other 19 0 R >>",
+        },
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match=path):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_full_field_name_is_part_of_the_reopened_identity(same):
+    widget = b"<< /Subtype /Widget /Rect [20 20 40 40] /T (leaf) /Parent "
+    data = document(
+        annotations={
+            0: b"/Annots [" + widget + b"11 0 R >>]",
+            1: b"/Annots [" + widget + b"12 0 R >>]",
+        },
+        extra={11: b"<< /T (one) >>", 12: b"<< /T (one) >>" if same else b"<< /T (two) >>"},
+    )
+    if same:
+        with pytest.raises(p.PageEditFailedError, match="/Annots"):
+            edit(data, 0)
+    else:
+        assert edit(data, 0).page_count == 1
+
+
+def test_a_cycle_in_a_removed_widgets_ancestry_is_unprovable():
+    data = document(
+        annotations={1: b"/Annots [<< /Subtype /Widget /Rect [1 2 3 4] /Parent 9 0 R >>]"},
+        extra={9: b"<< /Parent 10 0 R >>", 10: b"<< /Parent 9 0 R >>"},
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Parent"):
         edit(data, 0, 2)
