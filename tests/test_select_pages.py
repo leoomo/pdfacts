@@ -771,9 +771,11 @@ def test_discarded_resource_cannot_refer_to_an_omitted_annotation():
         edit(data, 0, 2)
 
 
-def names_alias(*, owner, target=4, shared=True):
+def names_alias(*, owner, target=4, shared=True, sibling=None):
     """Object 9 is /Names. Only an explicit alias connects it to page 1."""
     names = b"/Dests << /Names [(x) [%d 0 R /Fit]] >> " % target
+    if sibling is not None:
+        names += sibling + b" << /Names [(a) 12 0 R] >> "
     widget = b"/Type /Annot /Subtype /Widget /Rect [20 20 40 40]"
     if owner:
         attrs = b"/FT /Tx /T (t)"
@@ -787,14 +789,18 @@ def names_alias(*, owner, target=4, shared=True):
             9: b"<< " + names + attrs + b" >>",
             10: b"<< " + widget + b" >>",
             11: b"<< /FT /Tx /T (t) >>",
+            12: b"<< >>",
         },
     )
 
 
 @pytest.mark.parametrize("owner", [False, True])
-def test_rebuilding_names_cannot_copy_an_omitted_widget_or_owner(owner):
+@pytest.mark.parametrize("sibling", [None, b"/AP", b"/EmbeddedFiles", b"/JavaScript"])
+def test_rebuilding_names_cannot_copy_an_omitted_widget_or_owner(owner, sibling):
+    data = names_alias(owner=owner, sibling=sibling)
     with pytest.raises(p.PageEditFailedError, match="trailer/Root/Names "):
-        edit(names_alias(owner=owner), 0, 2)
+        edit(data, 0, 2)
+    assert edit(data, 2, 1, 0).carried == p.PageSelectionReport(page_map=(2, 1, 0))
 
 
 @pytest.mark.parametrize("owner", [False, True])
