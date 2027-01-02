@@ -27,14 +27,15 @@ for example `/ToUnicode` CMaps, Type 1 encodings and the headers of object
 streams; and from the input itself, for example the trailers of earlier
 revisions where a check needs them.
 
-> **Status: 1.3.** The reading side is complete through
-> milestone M5b and proven on a corpus of 104 real documents on three
-> platforms; pages render with an optional form preview and text can be
-> searched; links, bookmarks and page labels can be read; the edit session can fill and flatten forms and place text,
-> images and marks on any page. A change that
-> breaks callers now needs a new major version — see
-> [Versioning](#versioning) and [ROADMAP.md](https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md) for what is
-> planned and how each step is accepted.
+> **Status: 1.3.** The reading side is complete through milestone M5b
+> and proven on a corpus of 104 real documents on three platforms; pages
+> render with an optional form preview and text can be searched; links,
+> bookmarks and page labels can be read; the edit session can fill and
+> flatten forms and place text, images and marks on any page. A change
+> that breaks callers now needs a new major version — see
+> [Versioning](#versioning) and
+> [ROADMAP.md](https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md)
+> for what is planned and how each step is accepted.
 
 ## Contents
 
