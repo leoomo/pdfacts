@@ -1010,3 +1010,202 @@ def test_well_typed_copy_cannot_prove_membership_in_the_field_tree(monkeypatch, 
         data = action_form(action, extra={21: copy})
     with pytest.raises(p.PageEditFailedError, match=r"/AA/U/Fields\[0\].*not a retained field"):
         edit(data, 0)
+
+
+def dual_field(action, *, nested=False, alias=False):
+    entries = b"/FT /Tx /T (stay) " + action
+    objects = {9: widget(1, b"/FT /Tx /T (gone)")}
+    if nested:
+        objects[13] = b"<< /T (parent) /Kids [12 0 R] >>"
+        entries += b" /Parent 13 0 R"
+    objects[12] = b"<< " + entries + b" >>"
+    return form(
+        b"9 0 R 13 0 R" if nested else b"9 0 R 12 0 R",
+        {1: b"9 0 R"},
+        objects,
+        catalog=b"/Other 12 0 R" if alias else b"",
+    )
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("alias", [False, True])
+@pytest.mark.parametrize(
+    "action",
+    [
+        b"/S /ResetForm /Fields [(gone)]",
+        b"/S /JavaScript /JS ()",
+        b"/S /Named /N /Print /Next << /S /ResetForm /Fields [(gone)] >>",
+    ],
+)
+def test_explicit_action_cannot_double_as_a_field(monkeypatch, nested, alias, action):
+    data = dual_field(b"/Type /Action " + action, nested=nested, alias=alias)
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: pytest.fail("wrote"))
+    with pytest.raises(p.PageEditFailedError, match=r"/AcroForm/Fields|/Other"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize(
+    "target,extra",
+    [
+        (b"21 0 R", {21: b"<< /Subtype /Other /T <FEFFD800> >>"}),
+        (b"21 0 R", {21: b"<< /FT /Tx /T (shared) >>"}),
+        (b"11 0 R", {}),
+        (b"<FEFFD800>", {}),
+    ],
+)
+def test_reduction_alone_still_requires_proved_field_targets(monkeypatch, target, extra):
+    data = split(kept=b"/AA << /U << /S /ResetForm /Fields [" + target + b"] >> >>", extra=extra)
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: pytest.fail("wrote"))
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/Fields\[0\]"):
+        edit(data, 0)
+
+
+def test_reduction_rechecks_field_targets_in_the_saved_copy(monkeypatch):
+    changed = document(
+        1,
+        inherited=(),
+        catalog=b"/AcroForm << /Fields [9 0 R] >>",
+        annotations={0: b"/Annots [11 0 R]"},
+        extra={
+            9: b"<< /T (shared) /FT /Tx /Ff 2 /V (value) /Kids [11 0 R] >>",
+            11: widget(0, b"/Parent 9 0 R /AA << /U << /S /ResetForm /Fields [11 0 R] >> >>"),
+        },
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/Fields\[0\]"):
+        edit(split(), 0)
+
+
+def test_reduction_carries_retained_field_targets_and_javascript_together():
+    data = split(
+        kept=b"/AA << /U << /S /JavaScript /JS () /Next << /S /ResetForm /Fields [9 0 R] >> >> >>"
+    )
+    result = edit(data, 0)
+    assert result.carried.reduced_fields == (("shared", 1),)
+    assert b"/JavaScript" in result.data and b"/ResetForm" in result.data
+
+
+def test_reorder_does_not_prune_or_validate_form_targets():
+    data = split(kept=b"/AA << /U << /S /ResetForm /Fields [11 0 R] >> >>")
+    assert edit(data, 1, 0, 2).carried.reduced_fields == ()
+
+
+@pytest.mark.parametrize("claim", [b"/Type /Action", b"/Type /Annot", b"/Subtype /Odd"])
+@pytest.mark.parametrize("role", ["root", "kid", "widget", "annotation", "action", "next"])
+def test_a_declaration_cannot_cancel_checks_required_by_the_slot(monkeypatch, role, claim):
+    # Every form below has a field-only operand with a bare widget kid
+    # as its target. The path to it must be checked despite the claim.
+    reset = b"/S /ResetForm /Fields [11 0 R]"
+    bad = b"/AA << /U << " + reset + b" >> >>"
+    objects = {
+        9: b"<< /T (shared) /FT /Tx /Kids [10 0 R 11 0 R] >>",
+        10: widget(1, b"/Parent 9 0 R", 60),
+        11: widget(0, b"/Parent 9 0 R"),
+    }
+    fields = b"9 0 R"
+    kept = b"11 0 R"
+    if role in ("root", "kid"):
+        fields += b" 12 0 R" if role == "root" else b" 13 0 R"
+        parent = b"/Parent 13 0 R" if role == "kid" else b""
+        objects[13] = b"<< /T (parent) /Kids [12 0 R] >>"
+        objects[12] = b"<< /T (other) /FT /Tx " + parent + b" " + claim + b" " + bad + b" >>"
+    elif role in ("widget", "annotation"):
+        # Write the unusual subtype only once, without duplicate keys.
+        subtype = (
+            b""
+            if claim.startswith(b"/Subtype")
+            else (b"/Subtype /Widget" if role == "widget" else b"/Subtype /Text")
+        )
+        attrs = b"/Parent 9 0 R" if role == "widget" else b""
+        if role == "annotation":
+            kept += b" 12 0 R"
+        objects[11 if role == "widget" else 12] = (
+            b"<< /Rect [20 20 40 40] " + attrs + b" " + subtype + b" " + claim + b" " + bad + b" >>"
+        )
+    else:
+        action = b"<< " + claim + b" " + reset + b" >>"
+        if role == "next":
+            action = b"<< /S /Named /N /Print /Next [" + action + b"] >>"
+        objects[11] = widget(0, b"/Parent 9 0 R /A " + action)
+    data = form(fields, {0: kept, 1: b"10 0 R"}, objects)
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: pytest.fail("wrote"))
+    with pytest.raises(p.PageEditFailedError, match=r"/Fields|/Annots|/Kids|/Type"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("shared", ["field", "annotation"])
+def test_conflicting_paths_refuse_without_any_action_declaration(shared):
+    # The action itself has no deleted target. It is the independent
+    # action and structural slots that make this use ambiguous.
+    fields = b"9 0 R 12 0 R" if shared == "field" else b"9 0 R"
+    attrs = b"/FT /Tx /T (stay)" if shared == "field" else b"/Subtype /Text /Rect [20 20 40 40]"
+    data = form(
+        fields,
+        {0: b"11 0 R" if shared == "field" else b"11 0 R 12 0 R", 1: b"10 0 R"},
+        {
+            9: b"<< /FT /Tx /T (shared) /Kids [10 0 R 11 0 R] >>",
+            10: widget(1, b"/Parent 9 0 R", 60),
+            11: widget(0, b"/Parent 9 0 R /A 12 0 R"),
+            12: b"<< " + attrs + b" /S /Named /N /Print >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/A|/Fields|/Annots"):
+        edit(data, 0)
+
+
+def test_an_action_key_in_an_appearance_state_dictionary_is_a_state():
+    # /A and /AA here are state names, not actions or event dictionaries.
+    data = paired_buttons(first=b"Off", second=b"AA", other=b"AA", value=b"/V /AA")
+    assert edit(data, 0).carried.reduced_fields == (("r", 1),)
+
+
+def test_field_alias_seen_before_action_must_also_refuse():
+    data = form(
+        b"9 0 R 12 0 R",
+        {0: b"11 0 R", 1: b"10 0 R"},
+        {
+            9: b"<< /FT /Tx /T (shared) /Kids [10 0 R 11 0 R] >>",
+            10: widget(1, b"/Parent 9 0 R", 60),
+            11: widget(0, b"/Parent 9 0 R"),
+            12: b"<< /FT /Tx /T (stay) /S /Named /N /Print >>",
+        },
+        catalog=b"/OpenAction 12 0 R",
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/OpenAction|/Fields"):
+        edit(data, 0)
+
+
+def test_reopened_field_and_action_roles_cannot_conflict(monkeypatch):
+    changed = document(
+        1,
+        inherited=(),
+        catalog=b"/AcroForm << /Fields [12 0 R] >>",
+        extra={12: b"<< /FT /Tx /T (stay) /Type /Action /S /ResetForm /Fields [(gone)] >>"},
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match=r"/AcroForm/Fields\[0\]"):
+        edit(dual_field(b""), 0)
+
+
+def test_aa_as_a_font_resource_name_is_not_an_additional_action():
+    data = split(
+        acro=b"/DR << /Font << /AA 20 0 R >> >>",
+        extra={
+            20: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 21 0 R >>",
+            21: stream(b""),
+        },
+    )
+    assert edit(data, 0).carried.reduced_fields == (("shared", 1),)
+
+
+def test_additional_action_slots_keep_their_role_even_with_an_unusual_key():
+    data = split(kept=b"/AA << /AP << /S /ResetForm /Fields [11 0 R] >> >>")
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/AP/Fields\[0\]"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("slot", [b"/AA", b"/AP"])
+def test_action_cannot_double_as_an_event_or_appearance_dictionary(slot):
+    data = split(kept=b"/A 12 0 R " + slot + b" 12 0 R", extra={12: b"<< /S /Named /N /Print >>"})
+    with pytest.raises(p.PageEditFailedError, match=r"/Annots"):
+        edit(data, 0)
