@@ -1129,8 +1129,24 @@ def test_a_declaration_cannot_cancel_checks_required_by_the_slot(monkeypatch, ro
         objects[11] = widget(0, b"/Parent 9 0 R /A " + action)
     data = form(fields, {0: kept, 1: b"10 0 R"}, objects)
     monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: pytest.fail("wrote"))
-    with pytest.raises(p.PageEditFailedError, match=r"/Fields|/Annots|/Kids|/Type"):
+    with pytest.raises(p.PageEditFailedError) as caught:
         edit(data, 0)
+    if role == "widget" and claim == b"/Subtype /Odd":
+        # The field tree already has one widget and one non-widget child.
+        assert caught.value.detail == "qpdf failed: mixed /AcroForm/Fields[0]/Kids"
+        return
+    page = "trailer/Root/Pages/Kids[0]/Annots"
+    target = {
+        "root": "trailer/Root/AcroForm/Fields[1]/AA/U",
+        "kid": "trailer/Root/AcroForm/Fields[1]/Kids[0]/AA/U",
+        "widget": page + "[0]/AA/U",
+        "annotation": page + "[1]/AA/U",
+        "action": page + "[0]/A",
+        "next": page + "[0]/A/Next[0]",
+    }[role]
+    assert caught.value.detail == (
+        f"qpdf failed: conflicting uses at {page}[0] and {target}/Fields[0]"
+    )
 
 
 @pytest.mark.parametrize("shared", ["field", "annotation"])
