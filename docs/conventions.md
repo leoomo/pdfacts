@@ -5960,19 +5960,30 @@ does not count as removal of a field from the tree.
 The reference check includes unlisted widgets and links on omitted
 pages. Every edit to the field tree, including a reduction alone,
 checks action targets before writing and on reopening. The slot
-determines each use of a dictionary. The session checks each use,
-including both uses of a field widget in /Kids and /Annots. It
-refuses conflicting uses, such as a field also used as an action.
+determines each use of a dictionary. The session checks every use
+before skipping a repeated object. An indirect object cannot serve
+two roles. The one exception is a merged terminal field and widget.
+It must occupy a root field slot without a /Parent or a child slot
+with a reciprocal /Parent, have no /Kids, have the name /Widget as
+/Subtype and occur in exactly one page annotation slot. A separate
+widget in /Kids and /Annots serves the same widget role in both.
+Every /CO entry must identify a field in the field tree.
+
 A dictionary cannot override a slot check by declaring a different
-type. The checks include /Fields in ResetForm and SubmitForm, /T
+type. Keys in appearance state maps, resource name maps, Type 3
+character procedure maps and named destination maps are user names.
+The session checks their values according to the map, even for names
+such as /T or /AA.
+
+The checks include /Fields in ResetForm and SubmitForm, /T
 in Hide and actions in /Next chains. A reference to a deleted field,
 a string matching its raw or strictly decoded full name, or an
 unreadable target prevents the edit. Strings match complete field
 names only. A field-only dictionary target must have a readable name
 and ancestry and be the retained field itself in /AcroForm /Fields
-or its tree.
-A Hide target can also refer to an ordinary annotation. The session
-does not rewrite these actions.
+or its tree. A dictionary target of Hide must identify an annotation
+or widget in a retained page's /Annots. The session does not rewrite
+these actions.
 
 Selection refuses /AcroForm/XFA. If a whole field would be removed, it
 also refuses a /Names/JavaScript tree or a JavaScript action under /A,
