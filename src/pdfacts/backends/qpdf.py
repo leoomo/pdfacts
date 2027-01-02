@@ -1401,7 +1401,14 @@ class QpdfDocument:
             for index, rotation in rotations.items():
                 pdf.get_object(self._pages[index]).Rotate = rotation
             for index, crop in crops.items():
-                pdf.get_object(self._pages[index]).CropBox = pikepdf.Array(crop)
+                # Building an array from Decimals rounds them before QPDF
+                # writes them. Parse the four finite coordinates together
+                # so the PDF reals keep every digit without exponent syntax.
+                tokens = [format(value, "f") for value in crop]
+                reals = " ".join(t if "." in t else t + ".0" for t in tokens)
+                pdf.get_object(self._pages[index]).CropBox = pikepdf.Object.parse(
+                    f"[{reals}]".encode("ascii")
+                )
             written = io.BytesIO()
             _write_preserving_streams(pdf, written)
             if notices := pdf.get_warnings():

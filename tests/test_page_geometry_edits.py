@@ -1,5 +1,7 @@
 """Synthetic page dictionaries, geometry and stored graphs for #745."""
 
+from decimal import Decimal
+
 import pytest
 
 import pdfacts as p
@@ -82,6 +84,19 @@ def test_crop_in_default_space(box):
             (box.x0, box.y0, box.x1, box.y1)
         )
         assert doc.pages[1].geometry.visible_box == p.Rect(20, 30, 55, 65)
+
+
+@pytest.mark.parametrize("fraction", [0.1, 1e-9])
+def test_crop_inset_keeps_each_float_exactly(fraction):
+    width, height = 577.3, 196.3
+    dx, dy = fraction * width, fraction * height
+    coordinates = (dx, dy, width - dx, height - dy)
+    data = document(media=f"[0 0 {width} {height}]".encode("ascii"))
+    result = apply(data, p.CropPage(0, p.Rect(*coordinates)))
+    with p.open(result.data) as doc, doc._access() as access:
+        crop = access.page_settings(0).crop
+        assert crop == tuple(Decimal(repr(v)) for v in coordinates)
+        assert tuple(map(float, crop)) == coordinates
 
 
 @pytest.mark.parametrize("turns", [0, 4, -4, 9])
