@@ -14,12 +14,31 @@ from pdfacts.core.strings import Name
 from pdfacts.core.values import Unknown, UnknownReason
 from pdfacts.metadata.info import DocumentInfo, PdfDate, TextValue, invalid
 
-_R = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
-_D = "{http://purl.org/dc/elements/1.1/}"
-_P = "{http://ns.adobe.com/pdf/1.3/}"
-_X = "{http://ns.adobe.com/xap/1.0/}"
+_R = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+_D = "http://purl.org/dc/elements/1.1/"
+_P = "http://ns.adobe.com/pdf/1.3/"
+_X = "http://ns.adobe.com/xap/1.0/"
 _LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 _BASE = "{http://www.w3.org/XML/1998/namespace}base"
+# RDF syntax attributes unsupported on a document description. Compare
+# whole IRIs so that extension properties sharing a stem remain unrelated.
+_UNSUPPORTED = {
+    _R + term
+    for term in (
+        "ID",
+        "nodeID",
+        "resource",
+        "parseType",
+        "datatype",
+        "type",
+        "RDF",
+        "Description",
+        "li",
+        "aboutEach",
+        "aboutEachPrefix",
+        "bagID",
+    )
+}
 _KEYS = {
     _D + "title": "title",
     _D + "creator": "creators",
@@ -197,6 +216,14 @@ def _literal(text, language):
     return _scalar(text)
 
 
+def _iri(name: str) -> str:
+    """RDF/XML names concatenate the namespace and local part without a separator."""
+    if not name.startswith("{"):
+        return name
+    namespace, _, local = name[1:].partition("}")
+    return namespace + local
+
+
 def _element(node, key, inherited):
     # xml:lang applies down the tree. An explicit empty string resets it.
     language = node.get(_LANG, inherited)
@@ -208,7 +235,7 @@ def _element(node, key, inherited):
         return _literal(node.text or "", language)
 
     seq = key == "creators"
-    if len(node) != 1 or node[0].tag != _R + ("Seq" if seq else "Alt"):
+    if len(node) != 1 or _iri(node[0].tag) != _R + ("Seq" if seq else "Alt"):
         return _bad("invalid RDF container")
     container = node[0]
     if container.attrib.keys() - {_LANG} or _mixed(node) or _mixed(container):
@@ -216,7 +243,7 @@ def _element(node, key, inherited):
     language = container.get(_LANG, language)
     items = []
     for item in container:
-        if item.tag != _R + "li" or len(item) or item.attrib.keys() - {_LANG}:
+        if _iri(item.tag) != _R + "li" or len(item) or item.attrib.keys() - {_LANG}:
             return _bad("invalid RDF item")
         tag = item.get(_LANG, language)
         if seq:
@@ -243,23 +270,27 @@ def _descriptions(root):
             raise ValueError("expected one XMP graph")
         root = root[0]
         language = root.get(_LANG, language)
-    if root.tag != _R + "RDF" or _mixed(root) or _BASE in root.attrib:
+    if _iri(root.tag) != _R + "RDF" or _mixed(root) or _BASE in root.attrib:
         raise ValueError("expected a document RDF graph")
     for node in root:
-        if node.tag != _R + "Description" or _mixed(node):
+        if _iri(node.tag) != _R + "Description" or _mixed(node):
             raise ValueError("unsupported RDF subject")
-        # Unqualified RDF attributes can identify another subject, even
-        # alongside rdf:about="". Refuse them before inferring a singleton.
-        if any(not attr.startswith("{") for attr in node.attrib):
-            raise ValueError("unqualified attribute on RDF description")
-        about = node.get(_R + "about")
+        # Check each spelling before inferring an anonymous singleton.
+        # Distinct XML attributes can denote the very same RDF term.
+        about = None
+        for name, value in node.attrib.items():
+            if not name.startswith("{"):
+                raise ValueError("unqualified attribute on RDF description")
+            iri = _iri(name)
+            if iri == _R + "about":
+                if about is not None:
+                    raise ValueError("duplicate RDF subject attribute")
+                about = value
+            elif name == _BASE or iri in _UNSUPPORTED:
+                raise ValueError("ambiguous RDF document subject")
         if about is None and len(root) != 1:
             raise ValueError("unidentified subject among multiple RDF descriptions")
-        if (
-            about
-            or _BASE in node.attrib
-            or any(attr.startswith(_R) and attr != _R + "about" for attr in node.attrib)
-        ):
+        if about:
             raise ValueError("ambiguous RDF document subject")
         yield node, node.get(_LANG, language)
 
@@ -269,15 +300,15 @@ def _properties(root):
     for description, language in _descriptions(root):
         entries = []
         for name, value in description.attrib.items():
-            if name in _KEYS:
-                key = _KEYS[name]
+            key = _KEYS.get(_iri(name))
+            if key is not None:
                 text = _literal(value, language)
                 entries.append(
                     (key, (text,) if key == "creators" and isinstance(text, str) else text)
                 )
         for child in description:
-            if child.tag in _KEYS:
-                key = _KEYS[child.tag]
+            key = _KEYS.get(_iri(child.tag))
+            if key is not None:
                 entries.append((key, _element(child, key, language)))
         for key, value in entries:
             if found.setdefault(key, value) != value:
