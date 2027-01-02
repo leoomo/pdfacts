@@ -13,6 +13,23 @@ From 1.0 onward a breaking change requires a new major version.
   fields, and entries removed from the calculation order. Selection
   refuses XFA and refuses to remove whole fields in the presence of
   JavaScript.
+
+## 1.5.0 (2027-01-02)
+
+A minor release: it adds page operations to the edit session, turning and
+cropping pages and selecting pages in a new order, and it changes nothing
+a caller already uses. Every written file is reopened and verified, or no
+bytes are returned. Links, bookmarks and named destinations that point to
+a removed page are removed or lose their target and are reported; each
+kept page keeps its label, or the selection is refused; any other
+reference to a removed page is refused. The default cross-platform pixel
+comparison fails on the two known damaged JPEG cases (#347), as it did for
+1.4.0. Pillow's advisory GHSA-rr9w-vmjp-9cg9 still has no patched release
+(#248); pdfacts does not call `ImageMath`. The maintainer accepted both
+for 1.5.0 only.
+
+### Added
+
 - `SelectPages` extracts, deletes and reorders pages. `Edited.carried`
   reports the page map and navigation changes in a `PageSelectionReport`
   (#746). Selection checks unsupported references before writing,

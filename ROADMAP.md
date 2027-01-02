@@ -386,6 +386,16 @@ maintainer authorized version 1.4.0 on 2027-01-02 (#743).
 Rotate and crop pages with a verified rewrite (#745).
 Select pages in order, preserving labels and reporting lost targets (#746).
 
+The maintainer chose these on 2027-01-02, after the gap audit that followed
+1.1 (#744). They were measured on page 0, and for selection on whole
+documents, of the 104 forms and the 67 general documents, three of which
+raise the expected DamagedFileError on open: a quarter turn and a crop
+(#745), and reversing, keeping page 0 and dropping the last page (#746).
+Each success was verified; each refusal has a stated reason; the three
+platforms agreed on every result. Removing a page that carries form fields
+or is referenced from the structure tree is refused. The maintainer
+authorized version 1.5.0 on 2027-01-02 (#752).
+
 ## 1.6 Form fields in page selections
 
 Carry AcroForm fields and report widget, field and calculation order changes (#754).
