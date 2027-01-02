@@ -9,6 +9,18 @@ From 1.0 onward a breaking change requires a new major version.
 ### Added
 
 - `links` reports inert actions and written and resolved destinations (#724).
+
+## 1.2.0 (2027-01-02)
+
+A minor release: it adds a form preview to rendering and a literal text
+search, and it changes nothing a caller already uses. The default
+cross-platform pixel comparison fails on the two known damaged JPEG cases
+(#347), as it did for 1.1.0. Pillow's advisory GHSA-rr9w-vmjp-9cg9 still
+has no patched release (#248); pdfacts does not call `ImageMath`. The
+maintainer accepted both for 1.2.0 only.
+
+### Added
+
 - `find_text` searches a page for a literal phrase and returns `TextMatch`
   values with glyph indices and one highlight quad per line (#715).
 - `Page.render(widgets=True)` previews form fields for display on a separate
