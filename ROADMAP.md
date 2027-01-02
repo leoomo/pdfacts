@@ -374,6 +374,13 @@ Read document information and dates without assuming a time zone (#735).
 
 Read XMP and compare the two stores without choosing a winner (#736).
 
+The maintainer chose these on 2027-01-02, after the gap audit that followed
+1.1 (#734). `document_info()` (#735), and `xmp_metadata()` with
+`compare_metadata()` (#736), were measured on the whole document of the 104
+forms and the 67 general documents, three of which raise the expected
+DamagedFileError on open; the three platforms agreed on every result. The
+maintainer authorized version 1.4.0 on 2027-01-02 (#743).
+
 ## 1.5 Page operations
 
 Rotate and crop pages with a verified rewrite (#745).

@@ -2223,6 +2223,17 @@ the session to the bytes `recover()` writes; an encrypted write is never the
 same twice, so the rewrite is not compared where the file is encrypted.
 Seconds are the time the gate script took over the corpus.
 
+## Release 1.4.0 checks
+
+1.4.0 adds the metadata readers (#734) to the code of 1.3.0. The gates
+ran again on the last commit of the release pull request for #743, with
+pikepdf 10.21.0 and PDFium 161.0.8216.0, on macOS arm64, Linux arm64 and
+Linux x86_64. Their receipts name that commit and version 1.4.0, and the
+pull request records them. The gates are the same as for 1.3.0, and the
+reading facts of every receipt are compared with those of 1.3.0. The
+maintainer accepted the same pixel exception as for 1.3.0 (#347), for
+1.4.0 only and on the same conditions.
+
 ## Release 1.3.0 checks
 
 1.3.0 adds the navigation readers (#723) to the code of 1.2.0. The gates
