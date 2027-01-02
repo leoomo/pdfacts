@@ -5883,17 +5883,21 @@ numbered labels. Prefix-only labels keep their prefix. A document without
 /PageLabels stays without it.
 
 An unknown link destination, outline, bookmark title or destination,
-named destination or page label prevents verification. A bookmark that
-loses its target may be referenced only through verified outline links.
+named destination or page label prevents verification. If a bookmark
+loses its target, the catalog's /Outlines must be the only reference
+into the outline from outside it. Within the outline only verified
+parent, child and sibling links may refer to its items or root.
 Label entries allow only /Type, /S, /P and /St, even in discarded ranges.
 A discarded destination dictionary may contain only /D. A discarded
 GoTo action may contain only /Type, /S and /D. This excludes /Next.
 
-The session walks references from the original trailer before removing
-anything, after rebuilding and again on the reopened bytes. It follows
-arrays and stream dictionaries without decoding stream data. For a link
-being removed, it also checks the remaining entries separately from the
-lost target. A reference to a removed page, an annotation left on one
+The session walks references from the original trailer before writing,
+after rebuilding and again on the reopened bytes. It follows arrays and
+stream dictionaries without decoding stream data. Before writing, it
+checks the planned deletions against the original entries, including
+inherited resources even where every page overrides them. For a link
+being removed, it checks the other entries separately from the lost
+target. A reference to a removed page, an annotation left on one
 or a removed destination in another local GoTo is refused with its path.
 The walk allows one million entries, depth 256 and paths of up to 8,192
 characters.

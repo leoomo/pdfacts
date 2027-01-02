@@ -253,6 +253,7 @@ def select_pages(
                 raise PageEditFailedError(detail="the input is encrypted")
         report, plan, expected = _project(source, op.page_indices, deadline)
         with source._access() as access:
+            access.check_selection_source(plan)
             written = access.write_selection(plan)
             digest = access.page_digest(plan)
     deadline()

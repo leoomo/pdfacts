@@ -4,7 +4,7 @@ import pytest
 
 import pdfacts as p
 from pdfacts.backends.qpdf import QpdfDocument
-from synthetic.builder import build, stream
+from synthetic.builder import append_update, build, build_with_object_stream, stream
 from synthetic.encryption import encrypt
 
 
@@ -597,3 +597,175 @@ def test_reopened_label_entry_with_extra_key_is_not_verified(monkeypatch):
     monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
     with pytest.raises(p.PageEditFailedError, match="/PageLabels.*Private"):
         edit(data, 0, 1, 2)
+
+
+def shadowed(
+    *,
+    intermediate=False,
+    packed=False,
+    extra=b"/Pg 4 0 R",
+    active=False,
+    action=False,
+    tree_entry=b"",
+    replacement=None,
+):
+    """Object 4 is omitted. A local /Resources hides the ancestor's Form."""
+    catalog = b"/Dests << /gone [4 0 R /Fit] >>" if action else b""
+    ancestor = b"/Resources 10 0 R " + tree_entry
+    parent = 6 if intermediate else 2
+    kids = b"6 0 R 5 0 R" if intermediate else b"3 0 R 4 0 R 5 0 R"
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R " + catalog + b" >>",
+        2: b"<< /Type /Pages /MediaBox [0 0 300 400] /Count 3 /Kids ["
+        + kids
+        + b"] "
+        + (b"" if intermediate else ancestor)
+        + b" >>",
+        3: b"<< /Type /Page /Parent %d 0 R " % parent
+        + (b"" if active else b"/Resources << >>")
+        + b" >>",
+        4: b"<< /Type /Page /Parent %d 0 R /Resources << >> >>" % parent,
+        5: b"<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+        9: form_with(extra),
+        10: b"<< /XObject << /F 9 0 R >> >>",
+    }
+    if intermediate:
+        objects[6] = (
+            b"<< /Type /Pages /Parent 2 0 R /Kids [3 0 R 4 0 R] /Count 2 " + ancestor + b" >>"
+        )
+    if packed:
+        return build_with_object_stream(objects, [(10, objects.pop(10))], {10: 0}, 1, deflate=True)
+    data = build(objects, 1)
+    if replacement is not None:
+        data = append_update(data, {9: form_with(replacement)}, 1)
+    return data
+
+
+def form_with(extra):
+    return stream(
+        b"q Q", b"/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Extra << " + extra + b" >>"
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"intermediate": True},
+        {"packed": True},
+        {"active": True},
+        {"extra": b"/Pg 3 0 R", "replacement": b"/Pg 4 0 R"},
+    ],
+)
+def test_every_ancestor_resource_is_checked(options):
+    path = r"/Pages/Kids\[0\]" if options.get("intermediate") else "/Pages"
+    with pytest.raises(p.PageEditFailedError, match=path + "/Resources/XObject/F/Extra/Pg"):
+        edit(shadowed(**options), 0, 2)
+
+
+def test_an_inherited_resource_can_reference_a_removed_name():
+    with pytest.raises(p.PageEditFailedError, match="/Resources/XObject/F/Extra/D"):
+        edit(shadowed(action=True, extra=b"/S /GoTo /D /gone"), 0, 2)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"extra": b""},
+        {"intermediate": True, "extra": b"/Pg 3 0 R"},
+        {"replacement": b"/Pg 5 0 R"},
+        {"packed": True, "extra": b"/Key 42"},
+    ],
+)
+def test_unused_resources_and_obsolete_references_are_harmless(options):
+    assert edit(shadowed(**options), 0, 2).carried == p.PageSelectionReport(page_map=(0, None, 1))
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        (b"/Rotate", b"4 0 R"),
+        (b"/CropBox", b"[0 0 4 0 R 100]"),
+    ],
+)
+def test_a_replaced_slot_must_have_the_expected_shape(key, value):
+    data = shadowed(extra=b"", tree_entry=key + b" " + value)
+    # Override the broken entry even on the page we remove.
+    local = b"/Rotate 90" if key == b"/Rotate" else b"/CropBox [0 0 100 200]"
+    data = append_update(
+        data,
+        {i: b"<< /Type /Page /Parent 2 0 R /Resources << >> " + local + b" >>" for i in (3, 4, 5)},
+        1,
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Pages" + key.decode()):
+        edit(data, 0, 2)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        b"10 0 R",
+        b"<< /S /Named /N /FirstPage /Next [10 0 R] >>",
+        b"<< /S /Named /N /FirstPage /Next << /S /Named /N /FirstPage /Next 10 0 R >> >>",
+    ],
+)
+def test_an_outline_sibling_edge_cannot_double_as_an_action_chain(opening):
+    data = document(
+        catalog=b"/Outlines 9 0 R /OpenAction " + opening,
+        extra={
+            9: b"<< /First 10 0 R /Last 11 0 R >>",
+            10: b"<< /Parent 9 0 R /Title (A) /Next 11 0 R /S /Named /N /FirstPage >>",
+            11: b"<< /Parent 9 0 R /Prev 10 0 R /Title (B) /A << /S /GoTo /D [4 0 R /Fit] >> "
+            b"/S /Named /N /LastPage >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match="/OpenAction"):
+        edit(data, 0, 2)
+    assert edit(data, 2, 1, 0).carried.cleared_bookmarks == ()
+
+
+def test_writer_substitution_cannot_bypass_outline_admission(monkeypatch):
+    changed = document(
+        1,
+        inherited=(),
+        catalog=b"/Outlines 9 0 R",
+        annotations={0: b"/Annots [10 0 R]"},
+        extra={
+            9: b"<< /First 10 0 R /Last 10 0 R >>",
+            10: b"<< /Parent 9 0 R /Title (A) /Type /Annot /Subtype /Screen /P 3 0 R "
+            b"/Rect [20 20 40 40] >>",
+        },
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match=r"/Annots\[0\]"):
+        edit(aliased_bookmark(annotation=True), 0)
+
+
+def test_writer_substitution_cannot_bypass_label_admission(monkeypatch):
+    source = document(catalog=b"/PageLabels << /Nums [0 << /S /D /Private (entry) >>] >>")
+    changed = document(inherited=(), catalog=b"/PageLabels << /Nums [0 << /S /D >>] >>")
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match="/PageLabels.*Private"):
+        edit(source, 0, 1, 2)
+
+
+def test_writer_substitution_cannot_discard_a_trailer_reference(monkeypatch):
+    source = document().replace(b"/Root 1 0 R >>", b"/Root 1 0 R /Extra [4 0 R] >>")
+    changed = document(1, inherited=())
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match=r"trailer/Extra\[0\]"):
+        edit(source, 0)
+
+
+def test_discarded_resource_cannot_refer_to_an_omitted_annotation():
+    data = shadowed(extra=b"/Other 11 0 R")
+    data = append_update(
+        data,
+        {
+            4: b"<< /Type /Page /Parent 2 0 R /Annots [11 0 R] /Resources << >> >>",
+            11: b"<< /Subtype /Text /Rect [10 10 30 30] >>",
+        },
+        1,
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Pages/Resources/XObject/F/Extra/Other"):
+        edit(data, 0, 2)
