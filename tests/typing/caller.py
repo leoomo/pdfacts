@@ -126,6 +126,8 @@ def edit(data: bytes) -> None:
         pdfacts.EditSession(data).add(pdfacts.CropPage(0, pdfacts.Rect(0, 0, 1, 1))),
         pdfacts.EditSession,
     )
+    selection = pdfacts.EditSession(data).add(pdfacts.SelectPages((0,)))
+    assert_type(selection.apply().carried, pdfacts.PageSelectionReport | None)
     assert_type(session.add(pdfacts.Rewrite()), pdfacts.EditSession)
     assert_type(session.add(pdfacts.Decrypt()), pdfacts.EditSession)
     edited = session.apply(limits=pdfacts.Limits())

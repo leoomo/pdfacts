@@ -377,6 +377,7 @@ Read XMP and compare the two stores without choosing a winner (#736).
 ## 1.5 Page operations
 
 Rotate and crop pages with a verified rewrite (#745).
+Select pages in order, preserving labels and reporting lost targets (#746).
 
 ## After 1.0
 

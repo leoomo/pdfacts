@@ -1,0 +1,439 @@
+"""Synthetic documents with explicit page identities for #746."""
+
+import pytest
+
+import pdfacts as p
+from pdfacts.backends.qpdf import QpdfDocument
+from synthetic.builder import build, stream
+from synthetic.encryption import encrypt
+
+
+def document(count=3, *, catalog=b"", annotations=None, extra=None, ink=b"0 g"):
+    refs = b" ".join(b"%d 0 R" % (3 + i) for i in range(count))
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R " + catalog + b" >>",
+        2: b"<< /Type /Pages /Count %d /Kids [%s] "
+        % (count, refs)
+        + b"/MediaBox [0 0 300 400] /CropBox [5 5 295 395] /Rotate 90 "
+        b"/Resources << /Font << /F 8 0 R >> >> >>",
+        8: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        **(extra or {}),
+    }
+    for i in range(count):
+        objects[3 + i] = (
+            b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R " % (30 + i)
+            + (annotations or {}).get(i, b"")
+            + b" >>"
+        )
+        objects[30 + i] = stream(ink + b" BT /F 10 Tf 50 50 Td (%d) Tj ET" % i)
+    return build(objects, 1)
+
+
+def edit(data, *order):
+    return p.EditSession(data).add(p.SelectPages(order)).apply()
+
+
+def navigation(opening=b"<< /S /GoTo /D (middle) >>"):
+    return document(
+        catalog=b"/Outlines 9 0 R /Names << /Dests << /Kids [12 0 R] >> >> "
+        b"/Dests << /old [4 0 R /Fit] >> /OpenAction " + opening,
+        annotations={0: b"/Annots [13 0 R 14 0 R 15 0 R 16 0 R 17 0 R]"},
+        extra={
+            9: b"<< /First 10 0 R /Last 10 0 R >>",
+            10: b"<< /Parent 9 0 R /Title (Parent) /First 11 0 R /Last 11 0 R "
+            b"/Count 1 /Dest [4 0 R /Fit] >>",
+            11: b"<< /Parent 10 0 R /Title (Child) /A << /S /GoTo /D (end) >> >>",
+            12: b"<< /Limits [(end) (middle)] /Names [(end) [5 0 R /Fit] "
+            b"(middle) << /D [4 0 R /Fit] >>] >>",
+            13: link(b"/Dest [4 0 R /Fit]"),
+            14: link(b"/A << /S /GoTo /D (middle) >>"),
+            15: link(b"/Dest (end)"),
+            16: link(b"/Dest [5 0 R /XYZ 2 null 1]"),
+            17: link(b"/Dest /old"),
+        },
+    )
+
+
+def link(target):
+    return b"<< /Type /Annot /Subtype /Link /Rect [5 10 15 20] /P 3 0 R " + target + b" >>"
+
+
+def test_reorder():
+    out = edit(navigation(), 2, 1, 0)
+    assert out.page_count == 3
+    assert out.carried == p.PageSelectionReport(page_map=(2, 1, 0))
+    with p.open(out.data) as doc:
+        for index, old in enumerate((2, 1, 0)):
+            assert doc.pages[index].geometry.rotation == 90
+            assert doc.pages[index].geometry.visible_box == p.Rect(5, 5, 295, 395)
+            assert p.glyphs(doc, index, rules=p.TextRules.V2)[0].text == str(old)
+        a, b, c, d, e = p.links(doc, 2)
+        assert a.target.page_index == b.target.destination.page_index == e.target.page_index == 1
+        assert c.target.page_index == d.target.page_index == 0
+        parent, child = p.outline(doc)
+        assert parent.target.page_index == 1 and child.target.destination.page_index == 0
+        assert p.page_labels(doc) is None
+
+
+@pytest.mark.parametrize(
+    "opening,removed",
+    [
+        (b"<< /S /GoTo /D (middle) >>", True),
+        (b"[4 0 R /Fit]", True),
+        (b"[3 0 R /Fit]", False),
+        (b"<< /S /URI /URI (https://example.invalid/) >>", False),
+    ],
+)
+def test_delete_and_report(opening, removed):
+    out = edit(navigation(opening), 0, 2)
+    assert out.carried == p.PageSelectionReport(
+        page_map=(0, None, 1),
+        removed_links=tuple(
+            p.AnnotationRef(
+                page_index=0, annotation_index=i, object_number=n, generation=0, kind="Link"
+            )
+            for i, n in [(0, 13), (1, 14), (4, 17)]
+        ),
+        cleared_bookmarks=(("Parent",),),
+        removed_destinations=(b"middle", b"old"),
+        removed_open_action=removed,
+    )
+    with p.open(out.data) as doc:
+        first, last = p.links(doc, 0)
+        assert first.target.written == b"end"
+        assert first.target.page_index == last.target.page_index == 1
+        assert last.target.view.parameters == (2, None, 1)
+        parent, child = p.outline(doc)
+        assert (parent.title, parent.target, child.title, child.parent) == (
+            "Parent",
+            None,
+            "Child",
+            0,
+        )
+        assert child.target.destination.page_index == 1
+
+
+def test_nested_bookmark_loss():
+    out = edit(navigation(), 0, 1)
+    assert out.carried.cleared_bookmarks == (("Parent", "Child"),)
+    assert out.carried.removed_destinations == (b"end",)
+    with p.open(out.data) as doc:
+        assert p.outline(doc)[1].target is None
+
+
+@pytest.mark.parametrize(
+    "order,labels",
+    [
+        ((4, 3, 2, 0), ("3", "2", "1", "i")),
+        ((1, 2, 3, 4), ("ii", "1", "2", "3")),
+        ((3, 4, 0, 1), ("2", "3", "i", "ii")),
+    ],
+)
+def test_label_runs(order, labels):
+    source = document(5, catalog=b"/PageLabels << /Nums [0 << /S /r >> 2 << /S /D >>] >>")
+    with p.open(edit(source, *order).data) as doc:
+        assert p.page_labels(doc) == labels
+
+
+def test_prefix_only():
+    data = document(catalog=b"/PageLabels << /Nums [0 << /P (cover) >>] >>")
+    with p.open(edit(data, 2, 0).data) as doc:
+        assert p.page_labels(doc) == ("cover", "cover")
+
+
+@pytest.mark.parametrize(
+    "catalog,reason",
+    [
+        (b"/PageLabels << /Nums [0 << /S /Wrong >>] >>", "PageLabels"),
+        (b"/Outlines << /First 3 0 R >>", "Outlines"),
+        (b"/Dests << /broken [2 0 R /Fit] >>", "Dests"),
+        (b"/OpenAction << /S /GoTo /D (missing) >>", "OpenAction"),
+    ],
+)
+def test_unknown_refuses(catalog, reason):
+    with pytest.raises(p.PageEditFailedError, match=reason):
+        edit(document(catalog=catalog), 0, 2)
+
+
+def test_unknown_link_names_ref():
+    source = document(annotations={0: b"/Annots [13 0 R]"}, extra={13: link(b"/Dest (missing)")})
+    with pytest.raises(p.PageEditFailedError, match="13"):
+        edit(source, 0, 2)
+
+
+@pytest.mark.parametrize(
+    "catalog,reason",
+    [
+        (b"/StructTreeRoot << /K << /Pg 4 0 R >> >>", "/StructTreeRoot/K/Pg"),
+        (b"/Threads [<< /F << /P 4 0 R >> >>]", "/Threads"),
+        (b"/Other [[4 0 R]]", "/Other"),
+    ],
+)
+def test_only_deletion_leaves_a_dangling_reference(catalog, reason):
+    source = document(catalog=catalog)
+    assert edit(source, 2, 1, 0).page_count == 3
+    with pytest.raises(p.PageEditFailedError, match=reason):
+        edit(source, 0, 2)
+
+
+@pytest.mark.parametrize("where", [b"", b"/P 4 0 R"])
+def test_removed_widget_even_without_back_pointer(where):
+    source = document(
+        catalog=b"/AcroForm << /Fields [9 0 R] >>",
+        annotations={1: b"/Annots [9 0 R]"},
+        extra={9: b"<< /FT /Tx /T (f) /Subtype /Widget /Rect [10 10 30 30] " + where + b" >>"},
+    )
+    with p.open(edit(source, 2, 1, 0).data) as doc:
+        assert len(p.widgets(doc, 1)) == 1
+    with pytest.raises(p.PageEditFailedError, match="/AcroForm/Fields"):
+        edit(source, 0, 2)
+
+
+@pytest.mark.parametrize(
+    "tail", [b"/P 4 0 R", b"/A << /S /GoTo /D [4 0 R /Fit] >>", b"/A << /S /GoTo /D /lost >>"]
+)
+def test_other_annotation(tail):
+    data = document(
+        catalog=b"/Dests << /lost [4 0 R /Fit] >>",
+        annotations={0: b"/Annots [9 0 R]"},
+        extra={9: b"<< /Subtype /Text /Rect [10 10 20 20] " + tail + b" >>"},
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Annots"):
+        edit(data, 0, 2)
+
+
+def test_inputs():
+    for order in [(), (1, 1)]:
+        with pytest.raises(ValueError):
+            p.SelectPages(order)
+    for wrong in [(True,), (2.0,), [0]]:
+        with pytest.raises(TypeError):
+            p.SelectPages(wrong)
+    for i in (-1, 3):
+        with pytest.raises(p.PageEditFailedError):
+            edit(document(), i)
+    for op in [p.SelectPages((0,)), p.RotatePage(0, 1), p.Rewrite()]:
+        with pytest.raises(p.PageEditFailedError):
+            p.EditSession(document()).add(op).add(p.SelectPages((0,))).apply()
+
+
+def test_encrypted_and_signed():
+    with pytest.raises(p.PageEditFailedError, match="encrypted"):
+        edit(encrypt(document(), user="secret", owner="owner"), 0)
+    with pytest.raises(p.PageEditFailedError, match="signature"):
+        edit(document(catalog=b"/Perms << >>"), 0)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(ink=b"1 g"),
+        dict(catalog=b"/PageLabels << /Nums [0 << /S /D >>] >>"),
+        dict(
+            catalog=b"/Other << /Pg 9 0 R >>", extra={9: b"<< /Type /Page /MediaBox [0 0 30 40] >>"}
+        ),
+        dict(catalog=b"/OpenAction [3 0 R /Fit]"),
+    ],
+)
+def test_reopened_copy_is_checked(monkeypatch, options):
+    changed = document(**options)
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError):
+        edit(document(), 0, 1, 2)
+
+
+def test_deleting_the_last_destination_and_link():
+    data = document(
+        catalog=b"/Names << /Dests << /Names [(only) [4 0 R /Fit]] >> >>",
+        annotations={0: b"/Annots [13 0 R]"},
+        extra={13: link(b"/Dest (only)")},
+    )
+    out = edit(data, 0)
+    assert out.carried.removed_destinations == (b"only",)
+    with p.open(out.data) as doc:
+        assert p.links(doc, 0) == ()
+
+
+def test_reference_walk_handles_cycles_and_stream_dictionaries():
+    data = document(
+        catalog=b"/Other 9 0 R",
+        extra={
+            9: b"<< /Self 9 0 R /Body 10 0 R >>",
+            10: stream(b"q Q", b"/Pg 4 0 R"),
+        },
+    )
+    assert edit(data, 2, 1, 0).page_count == 3
+    with pytest.raises(p.PageEditFailedError, match="/Other/Body/Pg"):
+        edit(data, 0, 2)
+
+
+def test_dangling_named_action_in_another_chain():
+    data = document(
+        catalog=b"/Dests << /gone [4 0 R /Fit] >> /OpenAction << /S /Named "
+        b"/N /Print /Next << /S /GoTo /D /gone >> >>"
+    )
+    with pytest.raises(p.PageEditFailedError, match="/OpenAction/Next/D"):
+        edit(data, 0, 2)
+
+
+def test_a_retained_form_must_not_lose_an_unlisted_widget():
+    data = document(
+        annotations={1: b"/Annots [10 0 R]"},
+        catalog=b"/AcroForm << /Fields [9 0 R] >>",
+        extra={
+            9: b"<< /FT /Tx /T (f) /Kids [10 0 R] >>",
+            10: b"<< /Subtype /Widget /Parent 9 0 R /Rect [20 20 30 30] >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match="/AcroForm/Fields.*Kids"):
+        edit(data, 0, 2)
+
+
+def nested_pages(extra=b""):
+    return build(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Count 3 /Kids [6 0 R 5 0 R] /MediaBox [0 0 300 400] >>",
+            3: b"<< /Type /Page /Parent 6 0 R /Contents 7 0 R >>",
+            4: b"<< /Type /Page /Parent 6 0 R >>",
+            5: b"<< /Type /Page /Parent 2 0 R /Rotate 180 >>",
+            6: b"<< /Type /Pages /Count 2 /Parent 2 0 R /Kids [3 0 R 4 0 R] /Rotate 90 "
+            b"/MediaBox [0 0 150 250] /CropBox [5 10 135 230] "
+            b"/Resources << /Font << /F 8 0 R >> >> " + extra + b" >>",
+            7: stream(b"BT /F 10 Tf 50 50 Td (X) Tj ET"),
+            8: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        },
+        1,
+    )
+
+
+def test_different_ancestors():
+    with p.open(edit(nested_pages(), 2, 0).data) as doc:
+        assert doc.pages[0].geometry.rotation == 180
+        assert doc.pages[0].geometry.visible_box == p.Rect(0, 0, 300, 400)
+        assert doc.pages[1].geometry.rotation == 90
+        assert doc.pages[1].geometry.visible_box == p.Rect(5, 10, 135, 230)
+        assert p.glyphs(doc, 1, rules=p.TextRules.V2)[0].text == "X"
+
+
+def test_rebuilding_a_tree_must_not_hide_an_unsupported_reference():
+    with pytest.raises(p.PageEditFailedError, match="/Pages.*Other"):
+        edit(nested_pages(b"/Other << /Pg 4 0 R >>"), 2, 0)
+
+
+@pytest.mark.parametrize(
+    "catalog,reason",
+    [
+        (b"/PageLabels << /Nums [0 << /S /D >>] /Extra 4 0 R >>", "/PageLabels/Extra"),
+        (
+            b"/Names << /Dests << /Names [(gone) [4 0 R /Fit]] /Extra 4 0 R >> >>",
+            "/Names/Dests/Extra",
+        ),
+        (
+            b"/OpenAction << /S /GoTo /D [4 0 R /Fit] /Next << /S /Named /N /Print >> >>",
+            "/OpenAction/Next",
+        ),
+    ],
+)
+def test_unhandled_entries_on_rebuilt_trees_and_actions(catalog, reason):
+    with pytest.raises(p.PageEditFailedError, match=reason):
+        edit(document(catalog=catalog), 0, 2)
+
+
+def test_opening_action_bytes_are_bound_even_without_a_local_target(monkeypatch):
+    before = document(catalog=b"/OpenAction << /S /Named /N /Print >>")
+    after = document(catalog=b"/OpenAction << /S /Named /N /NextPage >>")
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: after)
+    with pytest.raises(p.PageEditFailedError):
+        edit(before, 0, 1, 2)
+
+
+def test_competing_unused_names_must_not_be_retargeted():
+    data = document(
+        catalog=b"/Dests << /key [4 0 R /Fit] >> "
+        b"/Names << /Dests << /Names [(key) [5 0 R /Fit]] >> >>"
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Dests"):
+        edit(data, 0, 2)
+
+
+def test_the_label_tree_preserves_run_boundaries_and_adjusted_starts():
+    data = document(5, catalog=b"/PageLabels << /Nums [0 << /S /r >> 2 << /S /D /St 9 >>] >>")
+    with p.open(edit(data, 3, 4, 1, 2).data) as doc:
+        with doc._access() as access:
+            ranges = access.label_ranges(4)
+        assert [(r.index, r.style, r.start) for r in ranges] == [
+            (0, b"D", 10),
+            (2, b"r", 2),
+            (3, b"D", 9),
+        ]
+
+
+def test_equal_printed_labels_do_not_prove_the_requested_runs(monkeypatch):
+    data = document(catalog=b"/PageLabels << /Nums [0 << /S /D >>] >>")
+    changed = document(catalog=b"/PageLabels << /Nums [0 << /S /D >> 1 << /S /D /St 2 >>] >>")
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match="label"):
+        edit(data, 0, 1, 2)
+
+
+def test_an_orphan_widget_cannot_leave_its_field_behind():
+    data = document(
+        annotations={1: b"/Annots [10 0 R]"},
+        catalog=b"/AcroForm << /Fields [9 0 R] >>",
+        extra={
+            9: b"<< /FT /Tx /T (f) >>",
+            10: b"<< /Subtype /Widget /Parent 9 0 R /Rect [20 20 30 30] >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match="/AcroForm/Fields"):
+        edit(data, 0, 2)
+
+
+def test_the_reference_walk_refuses_excessive_depth():
+    extra = {i: b"<< /Child %d 0 R >>" % (i + 1) for i in range(50, 310)}
+    extra[310] = b"<< >>"
+    with pytest.raises(p.PageEditFailedError, match="reference walk.*Other"):
+        edit(document(catalog=b"/Other 50 0 R", extra=extra), 0)
+
+
+def test_selection_receipt_validation():
+    with pytest.raises(ValueError):
+        p.PageSelectionReport(page_map=(0, 0))
+    with pytest.raises(TypeError):
+        p.PageSelectionReport(page_map=(0, True))
+    with pytest.raises(ValueError):
+        p.PageSelectionReport(page_map=(0,), removed_destinations=(b"one", b"one"))
+    with pytest.raises(TypeError):
+        p.PageSelectionReport(page_map=(0,), cleared_bookmarks=((),))
+    with pytest.raises(ValueError):
+        p.Edited(
+            data=document(), page_count=3, warnings=(), carried=p.PageSelectionReport(page_map=(0,))
+        )
+    assert p.EditSession(document()).add(p.RotatePage(0, 1)).apply().carried is None
+
+
+def test_reference_walk_starts_at_the_trailer_before_and_after_writing(monkeypatch):
+    def trailer_ref(data, number):
+        return data.replace(b"/Root 1 0 R >>", b"/Root 1 0 R /Extra [%d 0 R] >>" % number)
+
+    with pytest.raises(p.PageEditFailedError, match=r"trailer/Extra\[0\]"):
+        edit(trailer_ref(document(), 4), 0, 2)
+    extra = {9: b"<< /Type /Page /MediaBox [0 0 30 40] >>"}
+    wrong = trailer_ref(document(extra=extra), 9)
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: wrong)
+    with pytest.raises(p.PageEditFailedError, match=r"trailer/Extra\[0\]"):
+        edit(document(), 0, 1, 2)
+
+
+def test_replacing_parent_must_not_hide_a_pointer_to_another_page():
+    data = document().replace(b"/Parent 2 0 R", b"/Parent 4 0 R", 1)
+    with pytest.raises(p.PageEditFailedError, match="/Parent"):
+        edit(data, 0, 2)
+
+
+def test_reopened_parent_must_point_to_the_actual_parent(monkeypatch):
+    data = document().replace(b"/Parent 2 0 R", b"/Parent 4 0 R", 1)
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: data)
+    with pytest.raises(p.PageEditFailedError, match="/Parent"):
+        edit(document(), 0, 1, 2)

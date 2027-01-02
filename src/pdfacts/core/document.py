@@ -29,6 +29,7 @@ from pdfacts.backends.protocols import (
     AppearanceStreamRow,
     Box,
     ButtonChange,
+    CatalogTargets,
     ColoursUsed,
     ContentText,
     DecryptedOtherwise,
@@ -55,6 +56,7 @@ from pdfacts.backends.protocols import (
     PathOperandFinding,
     QuietAnnotation,
     RawBitmap,
+    Selection,
     StaticNavigation,
     TextChange,
     TextPaint,
@@ -327,8 +329,17 @@ class FeatureAccess:
     def page_settings(self, index: int) -> PageSettings:
         return _qpdf_call(lambda: self._page_editor().page_settings(index))
 
-    def page_digest(self) -> bytes:
-        return _qpdf_call(lambda: self._page_editor().page_digest())
+    def page_digest(self, plan: Selection | None = None) -> bytes:
+        return _qpdf_call(lambda: self._page_editor().page_digest(plan))
+
+    def catalog_targets(self) -> CatalogTargets:
+        return _qpdf_call(self._page_editor().catalog_targets)
+
+    def write_selection(self, plan: Selection) -> bytes:
+        return _qpdf_call(lambda: self._page_editor().write_selection(plan))
+
+    def check_selection(self, removed: tuple[bytes, ...]) -> None:
+        _qpdf_call(lambda: self._page_editor().check_selection(removed))
 
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, Box]) -> bytes:
         return _qpdf_call(lambda: self._page_editor().write_geometry(rotations, crops))

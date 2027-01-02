@@ -2269,6 +2269,7 @@ session runs their code. An empty session is one `Rewrite`. A damaged
 file is decrypted only with a `Rewrite` beside the `Decrypt`, which
 rebuilds it first. The order of Rewrite and Decrypt changes nothing.
 
+Use SelectPages alone.
 Use RotatePage and CropPage together in their own session.
 Use PlaceImage, PlaceMark and PlaceText in their own session, in painting order.
 
@@ -2282,7 +2283,7 @@ paint the selected appearances into ordinary page content.
 
 ```python
 EditSession.add(
-    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceImage | PlaceMark | PlaceText | RotatePage | CropPage,
+    operation: Rewrite | Decrypt | Fill | FlattenForms | PlaceImage | PlaceMark | PlaceText | RotatePage | CropPage | SelectPages,
 ) -> EditSession
 ```
 
@@ -2445,6 +2446,42 @@ Set the crop box without deleting content.
 - `page_index`: Zero-based input page.
 - `box`: Positive-area rectangle inside the media box in default user
   space, before rotation.
+
+### SelectPages
+
+```python
+class SelectPages:
+    page_indices: tuple[int, ...]
+```
+
+Keep the specified pages in order in a session of its own.
+
+- `page_indices`: Nonempty tuple of distinct zero-based input indices.
+  A repeated index or an empty tuple raises ValueError.
+
+### PageSelectionReport
+
+```python
+class PageSelectionReport:
+    _: KW_ONLY
+    page_map: tuple[int | None, ...]
+    removed_links: tuple[AnnotationRef, ...] = ()
+    cleared_bookmarks: tuple[tuple[str, ...], ...] = ()
+    removed_destinations: tuple[bytes, ...] = ()
+    removed_open_action: bool = False
+```
+
+Changes to navigation when carrying selected pages to the copy.
+
+- `page_map`: For each input page its new zero-based index, or None
+  if omitted.
+- `removed_links`: Input references of links removed from retained
+  pages, in original page and annotation order.
+- `cleared_bookmarks`: Title paths from the top in outline order.
+  Only the targets were removed.
+- `removed_destinations`: Removed names as raw bytes in byte order,
+  once per distinct name across both destination stores.
+- `removed_open_action`: Whether the opening destination was removed.
 
 ### PlaceText
 
@@ -2741,6 +2778,7 @@ class Edited:
     generated_appearances: tuple[AnnotationRef, ...] = ()
     removed_actions: tuple[RemovedAction, ...] = ()
     static_loss: StaticLoss | None = None
+    carried: PageSelectionReport | None = None
 ```
 
 A file written by the edit session, checked against its operations.
@@ -2765,6 +2803,8 @@ A file written by the edit session, checked against its operations.
   intersecting markers or screen-only artwork.
   Present on every static copy, even without events.
   None for all other operations.
+- `carried`: Page map and changes to navigation for SelectPages.
+  None for other sessions.
 
 ## Limits
 

@@ -438,9 +438,29 @@ class PageSettings:
     local_rotation: bool
 
 
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """Input slots and identities authorized for removal in a selection."""
+
+    order: tuple[int, ...]
+    links: tuple[tuple[int, int], ...]
+    bookmarks: tuple[tuple[int, int], ...]
+    names: tuple[bytes, ...]
+    opening: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogTargets:
+    destinations: tuple[tuple[bytes, NavigationTarget], ...]
+    opening: NavigationTarget | None
+
+
 class PageEditor(Protocol):
     def page_settings(self, index: int) -> PageSettings: ...
-    def page_digest(self) -> bytes: ...
+    def page_digest(self, plan: Selection | None = None) -> bytes: ...
+    def catalog_targets(self) -> CatalogTargets: ...
+    def write_selection(self, plan: Selection) -> bytes: ...
+    def check_selection(self, removed: tuple[bytes, ...]) -> None: ...
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, Box]) -> bytes: ...
 
 

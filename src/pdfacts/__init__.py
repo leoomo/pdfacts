@@ -51,6 +51,7 @@ from pdfacts.edit import (
     StaticLoss,
 )
 from pdfacts.edit.pages import CropPage, RotatePage
+from pdfacts.edit.selection import PageSelectionReport, SelectPages
 from pdfacts.forms.edit import Fill
 from pdfacts.forms.model import (
     BorderStyle,
@@ -198,6 +199,7 @@ __all__ = [
     "PageEditFailedError",
     "PageGeometry",
     "PageRef",
+    "PageSelectionReport",
     "Pages",
     "PasswordRequiredError",
     "Path",
@@ -220,6 +222,7 @@ __all__ = [
     "Script",
     "Segment",
     "SegmentKind",
+    "SelectPages",
     "ShapeKind",
     "StaticLoss",
     "Subpath",

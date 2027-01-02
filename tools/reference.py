@@ -132,6 +132,8 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "PlaceMark",
         "RotatePage",
         "CropPage",
+        "SelectPages",
+        "PageSelectionReport",
         "PlaceText",
         "MarkKind",
         "FlattenForms",
