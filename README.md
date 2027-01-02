@@ -841,6 +841,13 @@ with pdfacts.open(data) as document:
             print(link.rect)
 ```
 
+### Bookmarks
+
+```python
+with pdfacts.open(data) as document:
+    print(pdfacts.outline(document))
+```
+
 ### Page labels
 
 ```python

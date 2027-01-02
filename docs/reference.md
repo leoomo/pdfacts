@@ -861,6 +861,37 @@ A colour of the device space: 0, 1, 3 or 4 components, each from 0 to 1.
 
 ## Navigation
 
+### outline
+
+```python
+outline(document: Document) -> tuple[OutlineItem, ...] | Unknown
+```
+
+The document's bookmarks in pre-order, including children of closed items.
+
+### OutlineItem
+
+```python
+class OutlineItem:
+    index: int
+    parent: int | None
+    depth: int
+    title: str | Unknown
+    target: Destination | LinkAction | None | Unknown
+    open: bool | None | Unknown
+    ref: ObjectRef
+```
+
+One bookmark in the document outline.
+
+- `index`: Position in pre-order, from zero.
+- `parent`: Index of the parent, or None at top level.
+- `depth`: From zero at top level.
+- `title`: The decoded /Title.
+- `target`: The destination or inert action, or None if absent.
+- `open`: From the sign of /Count, or None for a leaf.
+- `ref`: The item's indirect object.
+
 ### links
 
 ```python

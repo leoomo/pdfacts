@@ -1078,6 +1078,8 @@ class AnnotationViewer(Protocol):
 
     def annotation_count(self, index: int) -> int: ...
 
+    def bookmark_checks(self, requested: list[bool]) -> tuple[BookmarkCheck, ...] | None: ...
+
     def link_checks(
         self, index: int, requests: list[tuple[int, bool]]
     ) -> tuple[tuple[CheckedTarget | None, tuple[float, ...] | None], ...]: ...
@@ -1459,6 +1461,8 @@ class ObjectReader(Protocol):
         """The objects the cross-reference holds, which QPDF reads whatever /Size says."""
         ...
 
+    def bookmark_data(self) -> tuple[Bookmark, ...] | str: ...
+
     def link_data(
         self, index: int, positions: list[int]
     ) -> tuple[tuple[NavigationTarget, tuple[float, ...] | str | None], ...]: ...
@@ -1533,6 +1537,24 @@ class CheckedTarget:
     mode: int = 0
     parameters: tuple[float, ...] = ()
     uri: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Bookmark:
+    ref: tuple[int, int]
+    parent: int | None
+    depth: int
+    title: bytes | None
+    children: bool
+    count: int | None
+    target: NavigationTarget | None
+
+
+@dataclass(frozen=True, slots=True)
+class BookmarkCheck:
+    parent: int | None
+    title: str | None
+    target: CheckedTarget | None
 
 
 @dataclass(frozen=True, slots=True)
