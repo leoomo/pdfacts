@@ -57,6 +57,7 @@ def read(data: bytes) -> None:
                         assert_type(subpath.written_as, pdfacts.SubpathSource | Unknown)
         assert_type(pdfacts.images(document, 0), tuple[pdfacts.Image, ...] | Unknown)
         assert_type(pdfacts.widgets(document, 0), tuple[pdfacts.Widget, ...] | Unknown)
+        assert_type(pdfacts.document_info(document), pdfacts.DocumentInfo | None | Unknown)
         assert_type(pdfacts.links(document, 0), tuple[pdfacts.Link, ...] | Unknown)
         assert_type(pdfacts.outline(document), tuple[pdfacts.OutlineItem, ...] | Unknown)
         assert_type(pdfacts.page_labels(document), tuple[str | Unknown, ...] | None | Unknown)

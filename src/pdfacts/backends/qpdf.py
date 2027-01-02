@@ -849,6 +849,27 @@ class QpdfDocument:
             targets = _Targets(self._unwalked.Root, self._pages)
             return tuple((targets.read(annots[i]), _link_points(annots[i])) for i in positions)
 
+    def info_entries(self):
+        self._check_open()
+        with _translated():
+            info = self._unwalked.trailer.get("/Info")
+            if info is None:
+                return None
+            if not isinstance(info, pikepdf.Dictionary):
+                return "/Info is not a dictionary"
+            entries = {}
+            for key, value in info.items():
+                raw = _key_bytes(key)
+                if raw is None:
+                    return "invalid /Info key"
+                if isinstance(value, pikepdf.String):
+                    entries[raw] = ("string", bytes(value))
+                elif isinstance(value, pikepdf.Name):
+                    entries[raw] = ("name", _name_bytes(value))
+                else:
+                    entries[raw] = ("other", None)
+            return entries
+
     def label_ranges(self, count):
         self._check_open()
         with _translated():

@@ -829,6 +829,14 @@ stored value disagree, resolve the discrepancy in the source before
 sharing the copy. To save the copy without overwriting an existing
 file, use Python's `open(path, "xb")` and write `result.data`.
 
+### Document information
+
+```python
+with pdfacts.open(data) as document:
+    info = pdfacts.document_info(document)
+    print(info.title if isinstance(info, pdfacts.DocumentInfo) else info)
+```
+
 ### Link targets
 
 ```python

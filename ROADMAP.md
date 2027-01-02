@@ -361,6 +361,10 @@ Read destinations, links and bookmarks in document order. Compare resolved targe
 with PDFium and report ambiguity without following any action.
 Read page labels without supplying fallback numbers.
 
+## 1.4 Metadata
+
+Read document information and dates without assuming a time zone (#735).
+
 ## After 1.0
 
 Writing annotations, page operations, outlines,

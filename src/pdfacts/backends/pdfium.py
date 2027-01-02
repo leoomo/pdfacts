@@ -565,6 +565,18 @@ class PdfiumDocument:
             ),
         )
 
+    def meta_text(self, key):
+        self._check_open()
+        with _translated():
+            doc = self._document.raw
+            tag = key.encode("ascii")
+            size = pdfium_c.FPDF_GetMetaText(doc, tag, None, 0)
+            if size >= 2:
+                buffer = ctypes.create_string_buffer(size)
+                if pdfium_c.FPDF_GetMetaText(doc, tag, buffer, size) == size:
+                    return buffer.raw[:-2].decode("utf-16-le", "replace")
+        return None
+
     def page_label(self, index):
         self._check_open()
         with _translated():
