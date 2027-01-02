@@ -564,3 +564,273 @@ def test_indirect_annotation_array_can_lose_its_own_widget():
 def test_malformed_additional_action_cannot_hide_a_script():
     with pytest.raises(p.PageEditFailedError, match="/AA/JS"):
         edit(merged(tail=b"/AA " + SCRIPT), 0)
+
+
+def action_form(action, *, catalog=b"", extra=None):
+    return form(
+        b"9 0 R 11 0 R",
+        {0: b"11 0 R", 1: b"9 0 R"},
+        {
+            9: widget(1, b"/FT /Tx /T (gone)"),
+            11: widget(0, b"/FT /Tx /T (stay) /AA << /U " + action + b" >>"),
+            **(extra or {}),
+        },
+        catalog=catalog,
+    )
+
+
+@pytest.mark.parametrize("kind", [b"/ResetForm", b"/SubmitForm /F (x)"])
+@pytest.mark.parametrize("target", [b"(gone)", b"<FEFF0067006F006E0065>", b"9 0 R", b"<FEFFD800>"])
+def test_action_targets_are_checked_at_the_original_slot(monkeypatch, kind, target):
+    data = action_form(b"<< /S " + kind + b" /Fields [(stay) " + target + b"] >>")
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: pytest.fail("wrote"))
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/Fields\[1\]"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("target", [b"(gone)", b"[(stay) (gone)]", b"9 0 R", b"[9 0 R]"])
+def test_hide_cannot_target_a_removed_field(monkeypatch, target):
+    data = action_form(b"<< /S /Hide /T " + target + b" >>")
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: pytest.fail("wrote"))
+    with pytest.raises(p.PageEditFailedError, match=r"/AA/U/T"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("target", [b"(stay)", b"[(stay)]", b"11 0 R", b"[11 0 R (stay)]"])
+def test_hide_of_retained_widget_is_not_a_field_title(target):
+    result = edit(action_form(b"<< /S /Hide /T " + target + b" >>"), 0)
+    assert result.carried.removed_fields == ("gone",)
+    assert b"/Hide" in result.data
+
+
+def test_action_and_targets_seen_first_outside_the_action_chain():
+    data = action_form(
+        b"<< /S /Named /N /Print /Next [15 0 R] >>",
+        catalog=b"/Alias [15 0 R 16 0 R]",
+        extra={
+            15: b"<< /S /ResetForm /Fields 16 0 R >>",
+            16: b"[<FEFF001B0065006E001B0067006F006E0065>]",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Next\[0\]/Fields\[0\]"):
+        edit(data, 0)
+
+
+def test_recheck_action_names_in_written_bytes(monkeypatch):
+    changed = document(
+        1,
+        inherited=(),
+        catalog=b"/AcroForm << /Fields [] >> /OpenAction << /S /ResetForm /Fields [(gone)] >>",
+    )
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+    with pytest.raises(p.PageEditFailedError, match=r"/OpenAction/Fields\[0\]"):
+        edit(merged(), 0)
+
+
+@pytest.mark.parametrize("holder", [b"[9 0 R 11 0 R]", b"12 0 R"])
+def test_discarded_link_cannot_alias_an_unlisted_widget(holder):
+    data = document(
+        catalog=b"/AcroForm << /Fields [] >>",
+        annotations={1: b"/Annots " + holder},
+        extra={
+            9: widget(1, b"/T (gone)"),
+            11: b"<< /Subtype /Link /Rect [20 20 40 40] /A << /S /ResetForm /Fields [9 0 R] >> >>",
+            12: b"[9 0 R 11 0 R]",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/A/Fields\[0\]"):
+        edit(data, 0)
+
+
+def paired_buttons(*, flags=32768, value=b"/V /On", first=b"On", second=b"Off", other=b"On"):
+    bbox = b"/Type /XObject /Subtype /Form /BBox [0 0 20 20]"
+    return form(
+        b"9 0 R",
+        {0: b"11 0 R", 1: b"10 0 R"},
+        {
+            9: b"<< /T (r) /FT /Btn /Ff %d %s /Kids [10 0 R 11 0 R] /Opt [(first) (second)] >>"
+            % (flags, value),
+            10: widget(
+                1, b"/Parent 9 0 R /AP << /N << /Off 15 0 R /On 16 0 R >> >> /AS /" + first, 60
+            ),
+            11: widget(
+                0,
+                b"/Parent 9 0 R /AP << /N << /Off 15 0 R /%s 16 0 R >> >> /AS /%s"
+                % (other, second),
+            ),
+            15: stream(b"", bbox),
+            16: stream(b"0 0 20 20 re f", bbox),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {},
+        {"value": b"", "other": b"Other"},
+        {"first": b"Off"},
+        {"second": b"On"},
+        {"value": b"/V /Off", "first": b"Off", "second": b"On"},
+    ],
+)
+def test_selected_or_ambiguous_radio_slot_cannot_be_discarded(args):
+    with pytest.raises(p.PageEditFailedError, match=r"/AS|/V"):
+        edit(paired_buttons(**args), 0)
+
+
+@pytest.mark.parametrize("flags,first,second", [(0, b"On", b"On"), (32768, b"Off", b"On")])
+def test_shared_on_state_keeps_the_surviving_export(flags, first, second):
+    data = paired_buttons(flags=flags, first=first, second=second, other=b"O#6e")
+    with p.open(edit(data, 0).data) as doc:
+        (item,) = p.widgets(doc, 0)
+        assert item.state.raw == item.field.value.raw == b"On"
+        assert item.kid_index == 0 and item.export_value == "second"
+
+
+def test_reopened_radio_must_still_show_the_selected_export(monkeypatch):
+    from pdfacts.backends import qpdf
+
+    write = qpdf._select_forms
+
+    def turn_off(pdf, forms):
+        kids = pdf.Root.AcroForm.Fields[0].Kids
+        off = kids[0].AS
+        write(pdf, forms)
+        pdf.Root.AcroForm.Fields[0].Kids[0].AS = off
+
+    monkeypatch.setattr(qpdf, "_select_forms", turn_off)
+    with pytest.raises(p.PageEditFailedError, match="/Annots|/AS"):
+        edit(paired_buttons(first=b"Off", second=b"On"), 0)
+
+
+@pytest.mark.parametrize("substitute", [True, False])
+@pytest.mark.parametrize("name", [b"(gone)", b"<FEFF0067006F006E0065>"])
+def test_inherited_field_copy_with_an_extra_subtype_cannot_survive(monkeypatch, substitute, name):
+    extra = {
+        21: b"<< /T " + name + b" /Parent 22 0 R /Subtype /Other >>",
+        22: b"<< /FT /Tx /Kids [21 0 R] >>",
+    }
+    if substitute:
+        data = merged()
+        changed = document(1, inherited=(), catalog=b"/AcroForm << /Fields [] >>", extra=extra)
+        changed = changed.replace(b"/Root 1 0 R >>", b"/Root 1 0 R /Info << /Extra 22 0 R >> >>")
+        monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: changed)
+        path = "trailer/Info/Extra"
+    else:
+        data = merged(catalog=b"/Other 22 0 R", extra=extra)
+        path = "trailer/Root/Other"
+    with pytest.raises(p.PageEditFailedError, match=path + r"/Kids\[0\].*removed field"):
+        edit(data, 0)
+
+
+def test_an_annotation_author_is_not_a_removed_field():
+    data = merged(
+        catalog=b"/Other 22 0 R",
+        extra={22: b"<< /Subtype /Text /T (gone) /Rect [10 10 20 20] >>"},
+    )
+    assert edit(data, 0).carried.removed_fields == ("gone",)
+
+
+def test_field_type_can_be_inherited_through_several_ancestors():
+    data = merged(
+        catalog=b"/Other 22 0 R",
+        extra={
+            21: b"<< /T (gone) /Parent 23 0 R /Subtype /Other >>",
+            22: b"<< /FT /Tx /Kids [23 0 R] >>",
+            23: b"<< /Parent 22 0 R /Kids [21 0 R] >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Other/Kids\[0\]/Kids\[0\].*removed field"):
+        edit(data, 0)
+
+
+def test_field_kid_cannot_hide_behind_missing_parent_or_an_alias():
+    data = merged(
+        catalog=b"/Alias 21 0 R /Other 22 0 R",
+        extra={
+            21: b"<< /T (gone) /Subtype /Other >>",
+            22: b"<< /FT /Tx /Kids [21 0 R] >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Other/Kids\[0\].*removed field"):
+        edit(data, 0)
+
+
+def test_field_parent_alone_exposes_inherited_type():
+    data = merged(
+        catalog=b"/Other 21 0 R",
+        extra={21: b"<< /T (gone) /Parent 22 0 R /Subtype /Other >>", 22: b"<< /FT /Tx >>"},
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Other.*removed field"):
+        edit(data, 0)
+
+
+def test_hide_action_with_field_role_still_checks_its_title():
+    data = action_form(b"<< /S /Hide /FT /Tx /T [(stay)] >>")
+    with pytest.raises(p.PageEditFailedError, match="/AA/U/T"):
+        edit(data, 0)
+
+
+def test_unmarked_radio_kid_with_the_same_value_is_ambiguous():
+    data = paired_buttons(first=b"Off", second=b"On").replace(b"/AS /Off", b" " * 8)
+    with pytest.raises(p.PageEditFailedError, match="/AS"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("flags", [0, 32768])
+def test_state_bytes_must_match_even_if_the_display_text_is_identical(flags):
+    # PDFDocEncoding and UTF-8 both give é. The name bytes differ.
+    data = paired_buttons(
+        flags=flags, value=b"/V /#E9", first=b"Off", other=b"#C3#A9", second=b"#C3#A9"
+    )
+    with pytest.raises(p.PageEditFailedError, match="/V"):
+        edit(data, 0)
+
+
+@pytest.mark.parametrize("flags", [0, 32768])
+def test_matching_non_utf8_state_bytes_have_a_real_stream(flags):
+    data = paired_buttons(flags=flags, value=b"/V /#E9", first=b"Off", other=b"#E9", second=b"#E9")
+    with p.open(edit(data, 0).data) as doc:
+        (item,) = p.widgets(doc, 0)
+        assert item.state.raw == item.field.value.raw == b"\xe9"
+
+
+def test_explicit_action_dictionary_keeps_its_role_outside_a_standard_slot():
+    data = merged(
+        catalog=b"/Extra << /Type /Action /S /Named /N /Print /Next "
+        b"<< /S /SubmitForm /F (x) /Fields [(gone)] >> >>"
+    )
+    with pytest.raises(p.PageEditFailedError, match=r"/Extra/Next/Fields\[0\]"):
+        edit(data, 0)
+
+
+def test_same_named_checkbox_can_keep_its_off_state():
+    result = edit(paired_buttons(flags=0), 0)
+    with p.open(result.data) as doc:
+        (item,) = p.widgets(doc, 0)
+        assert item.state.raw == b"Off" and item.field.value.raw == b"On"
+        assert item.export_value == "second"
+
+
+def test_reduced_branch_keeps_inherited_flags_type_and_value():
+    data = form(
+        b"9 0 R",
+        {0: b"11 0 R", 1: b"10 0 R"},
+        {
+            9: b"<< /T (a) /FT /Tx /Ff 2 /V (k) /Kids [10 0 R 11 0 R] >>",
+            10: widget(1, b"/Parent 9 0 R /T (b)"),
+            11: widget(0, b"/Parent 9 0 R /T (c)"),
+        },
+    )
+    result = edit(data, 0)
+    assert result.carried.removed_fields == ("a.b",)
+    with p.open(result.data) as doc:
+        (field,) = p.fields(doc)
+        assert (field.name, field.type, field.value, field.field_flags) == (
+            "a.c",
+            p.FieldType.TEXT,
+            "k",
+            2,
+        )
+        assert p.widgets(doc, 0)[0].field == field
