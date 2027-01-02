@@ -1078,6 +1078,10 @@ class AnnotationViewer(Protocol):
 
     def annotation_count(self, index: int) -> int: ...
 
+    def link_checks(
+        self, index: int, requests: list[tuple[int, bool]]
+    ) -> tuple[tuple[CheckedTarget | None, tuple[float, ...] | None], ...]: ...
+
     def annotation_views(self, index: int) -> tuple[AnnotationView | None, ...]: ...
 
 
@@ -1453,6 +1457,10 @@ class ObjectReader(Protocol):
         """The objects the cross-reference holds, which QPDF reads whatever /Size says."""
         ...
 
+    def link_data(
+        self, index: int, positions: list[int]
+    ) -> tuple[tuple[NavigationTarget, tuple[float, ...] | str | None], ...]: ...
+
     def annotation_count(self, index: int) -> int | None:
         """The number of entries of the page's /Annots; None when it is no array."""
         ...
@@ -1495,3 +1503,29 @@ class ObjectReader(Protocol):
     def warnings(self) -> tuple[str, ...]: ...
 
     def close(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ExplicitDestination:
+    page: tuple[int, int]
+    index: int | None
+    mode: bytes
+    parameters: tuple[int | Decimal | None, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NavigationTarget:
+    action: bytes | None = None
+    uri: bytes | None = None
+    key: bytes | None = None
+    name: bool = False
+    explicit: ExplicitDestination | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedTarget:
+    page: int | None = None
+    mode: int = 0
+    parameters: tuple[float, ...] = ()
+    uri: bytes | None = None

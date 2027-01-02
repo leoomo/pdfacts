@@ -168,6 +168,7 @@ QUICK_START = 'data = Path("form.pdf").read_bytes()'
 # The blocks that read the file: a line that only this block has, and what it
 # prints, asked for after it ran.
 READING = [
+    ("pdfacts.links(document, 0)", lambda: printed((Rect(*LINK),))),
     (QUICK_START, quick_start),
     ("for word in pdfacts.words(document, 0, rules=pdfacts.TextRules.V3)", text),
     ("matches = pdfacts.find_text(", search_result),

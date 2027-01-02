@@ -829,6 +829,18 @@ stored value disagree, resolve the discrepancy in the source before
 sharing the copy. To save the copy without overwriting an existing
 file, use Python's `open(path, "xb")` and write `result.data`.
 
+### Link targets
+
+```python
+with pdfacts.open(data) as document:
+    links = pdfacts.links(document, 0)
+    if isinstance(links, pdfacts.Unknown):
+        print(links.reason)
+    else:
+        for link in links:
+            print(link.rect)
+```
+
 ## Writing on a page
 
 A printed form can have a label without a form field. To put a check

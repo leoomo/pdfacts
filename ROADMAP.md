@@ -355,6 +355,11 @@ run on page 0 of the 104 forms, and the search's on page 0 of the forms and
 general documents, agreed on all three platforms. The maintainer authorized
 version 1.2.0 on 2027-01-02 (#721).
 
+## 1.3 Navigation
+
+Read destinations and links in document order. Compare resolved targets
+with PDFium and report ambiguity without following any action.
+
 ## After 1.0
 
 Writing annotations, page operations, outlines,

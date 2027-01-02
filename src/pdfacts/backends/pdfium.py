@@ -24,6 +24,7 @@ from pdfacts.backends.protocols import (
     AnnotationView,
     AppearanceDrawing,
     Box,
+    CheckedTarget,
     Drawing,
     DrawnImage,
     DrawnPath,
@@ -549,6 +550,14 @@ class PdfiumDocument:
         with _translated(), pypdfium2.PdfDocument.new() as copy:
             copy.import_pages(self._document, pages=[index])
             return _bounded_copy(copy)
+
+    def link_checks(self, index, requests):
+        return self._read_page(
+            index,
+            lambda page: tuple(
+                _link_check(self._document.raw, page, i, check) for i, check in requests
+            ),
+        )
 
     def annotation_views(self, index: int) -> tuple[AnnotationView | None, ...]:
         """What PDFium reads in each annotation dictionary of the page's /Annots.
@@ -1257,3 +1266,48 @@ def _bounding_box(page: pypdfium2.PdfPage) -> Box:
     if not pdfium_c.FPDF_GetPageBoundingBox(page.raw, rect):
         raise EngineFailure(FailureKind.OTHER, "FPDF_GetPageBoundingBox failed")
     return (float(rect.left), float(rect.bottom), float(rect.right), float(rect.top))
+
+
+def _checked_destination(doc, dest, action):
+    if not dest and action and pdfium_c.FPDFAction_GetType(action) == pdfium_c.PDFACTION_GOTO:
+        dest = pdfium_c.FPDFAction_GetDest(doc, action)
+    if dest:
+        page = pdfium_c.FPDFDest_GetDestPageIndex(doc, dest)
+        count = ctypes.c_ulong()
+        values = (ctypes.c_float * 4)()
+        mode = pdfium_c.FPDFDest_GetView(dest, ctypes.byref(count), values)
+        return CheckedTarget(page if page >= 0 else None, mode, tuple(values[: count.value]))
+    if action and pdfium_c.FPDFAction_GetType(action) == pdfium_c.PDFACTION_URI:
+        size = pdfium_c.FPDFAction_GetURIPath(doc, action, None, 0)
+        if size:
+            buffer = ctypes.create_string_buffer(size)
+            if pdfium_c.FPDFAction_GetURIPath(doc, action, buffer, size) == size:
+                return CheckedTarget(uri=buffer.raw[:-1])
+    return CheckedTarget()
+
+
+def _link_check(doc, page, position, check_target):
+    annot = pdfium_c.FPDFPage_GetAnnot(page.raw, position)
+    if not annot:
+        return None, None
+    try:
+        link = pdfium_c.FPDFAnnot_GetLink(annot)
+        if not link:
+            return None, None
+        target = None
+        if check_target:
+            target = _checked_destination(
+                doc, pdfium_c.FPDFLink_GetDest(doc, link), pdfium_c.FPDFLink_GetAction(link)
+            )
+        count = pdfium_c.FPDFLink_CountQuadPoints(link)
+        if not 0 <= count <= 65536:
+            return target, None
+        points = []
+        for i in range(count):
+            quad = pdfium_c.FS_QUADPOINTSF()
+            if not pdfium_c.FPDFLink_GetQuadPoints(link, i, quad):
+                return target, None
+            points.extend((quad.x1, quad.y1, quad.x2, quad.y2, quad.x3, quad.y3, quad.x4, quad.y4))
+        return target, tuple(points)
+    finally:
+        pdfium_c.FPDFPage_CloseAnnot(annot)
