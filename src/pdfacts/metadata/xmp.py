@@ -19,6 +19,7 @@ _D = "{http://purl.org/dc/elements/1.1/}"
 _P = "{http://ns.adobe.com/pdf/1.3/}"
 _X = "{http://ns.adobe.com/xap/1.0/}"
 _LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+_BASE = "{http://www.w3.org/XML/1998/namespace}base"
 _KEYS = {
     _D + "title": "title",
     _D + "creator": "creators",
@@ -142,17 +143,34 @@ class _Tree(ET.TreeBuilder):
         return super().end(tag)
 
 
-def _parse(packet):
-    if packet.startswith((b"\xfe\xff", b"\xff\xfe")):
-        text = packet.decode("utf-16")
+def _xml_text(packet: bytes) -> str:
+    """Decode once and verify the declaration against the actual byte order."""
+    if packet.startswith(b"\xfe\xff"):
+        text = packet[2:].decode("utf-16-be")
+        allowed = ("utf-16", "utf-16be")
+    elif packet.startswith(b"\xff\xfe"):
+        text = packet[2:].decode("utf-16-le")
+        allowed = ("utf-16", "utf-16le")
     else:
         text = packet.decode("utf-8-sig")
-    # Pass Unicode to the parser, so an encoding declaration cannot change
-    # the meaning of the markup checked here.
+        allowed = ("utf-8",)
+    if text.startswith("\ufeff"):
+        raise ValueError("duplicate XMP byte order mark")
+    if text.startswith("<?xml"):
+        declaration = text.partition("?>")[0]
+        encoding = re.search(r"""\sencoding\s*=\s*["']([^"']*)["']""", declaration)
+        if encoding and encoding[1].lower() not in allowed:
+            raise ValueError("unsupported or conflicting XMP encoding declaration")
+    return text
+
+
+def _parse(packet):
+    # The parser receives precisely the Unicode that passed preflight.
+    text = _xml_text(packet)
     if "\x00" in text or re.search(
-        r"<!\s*(?:DOCTYPE|ENTITY)|<\?(?!(?:xml|xpacket)(?:\s|\?))|<\s*(?:[^<>\s:]+:)?include\b",
+        r"(?i:<!\s*(?:DOCTYPE|ENTITY)|<\s*(?:[^<>\s:]+:)?include\b)"
+        r"|<\?(?!(?:xml|xpacket)(?:\s|\?))",
         text,
-        re.I,
     ):
         raise ValueError("forbidden declaration or external reference in XMP")
     parser = ET.XMLParser(target=_Tree())
@@ -166,14 +184,28 @@ def _scalar(text):
     return text
 
 
+def _mixed(node) -> bool:
+    """Only XML whitespace may surround an array or its items."""
+    return bool((node.text or "").strip(" \t\n\r")) or any(
+        (child.tail or "").strip(" \t\n\r") for child in node
+    )
+
+
 def _element(node, key):
+    # An empty element can be a resource or a qualified value. Only a
+    # literal with no qualifiers can supply the empty string here.
+    if node.attrib:
+        return _bad("unsupported RDF property attributes")
     if key in ("title", "description", "creators"):
         seq = key == "creators"
         if len(node) != 1 or node[0].tag != _R + ("Seq" if seq else "Alt"):
             return _bad("invalid RDF container")
+        if node[0].attrib or _mixed(node) or _mixed(node[0]):
+            return _bad("qualified or mixed RDF container")
         items = []
+        allowed = set() if seq else {_LANG}
         for item in node[0]:
-            if item.tag != _R + "li" or len(item):
+            if item.tag != _R + "li" or len(item) or item.attrib.keys() - allowed:
                 return _bad("invalid RDF item")
             if seq or item.get(_LANG) == "x-default":
                 items.append(item.text or "")
@@ -189,9 +221,34 @@ def _element(node, key):
     return _scalar(node.text or "")
 
 
+def _descriptions(root):
+    """A single document graph, without descending into embedded subjects."""
+    if root.tag == "{adobe:ns:meta/}xmpmeta":
+        if len(root) != 1 or _mixed(root) or _BASE in root.attrib:
+            raise ValueError("expected one XMP graph")
+        root = root[0]
+    if root.tag != _R + "RDF" or _mixed(root) or _BASE in root.attrib:
+        raise ValueError("expected a document RDF graph")
+    for node in root:
+        if node.tag != _R + "Description" or _mixed(node):
+            raise ValueError("unsupported RDF subject")
+        # A lone description may leave its subject implicit. Never equate
+        # several anonymous subjects, or infer a document from a named one.
+        about = node.get(_R + "about")
+        if about is None and len(root) != 1:
+            raise ValueError("unidentified subject among multiple RDF descriptions")
+        if (
+            about
+            or _BASE in node.attrib
+            or any(attr.startswith(_R) and attr != _R + "about" for attr in node.attrib)
+        ):
+            raise ValueError("ambiguous RDF document subject")
+    return root
+
+
 def _properties(root):
     found = {}
-    for description in root.iter(_R + "Description"):
+    for description in _descriptions(root):
         entries = []
         for name, value in description.attrib.items():
             if name in _KEYS:
@@ -230,10 +287,10 @@ def xmp_metadata(document: Document, max_bytes: int) -> XmpMetadata | None | Unk
     if packet is None:
         return Unknown(reason, detail)
     try:
-        root = _parse(packet)
+        properties = _properties(_parse(packet))
     except (ET.ParseError, ValueError, LookupError) as error:
         return _bad(str(error))
-    return XmpMetadata(packet, **_properties(root))
+    return XmpMetadata(packet, **properties)
 
 
 _PAIRS = {

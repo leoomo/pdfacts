@@ -5729,18 +5729,31 @@ integer max_bytes. Plain streams and single Flate streams without a
 predictor are supported. An unsupported filter or excess gives not-read.
 
 The packet retains the exact decoded bytes. XML is read as UTF-8 or
-BOM-marked UTF-16. Before parsing, reject NUL, DOCTYPE, entity declarations,
-include tags and processing instructions other than xml and xpacket.
+BOM-marked UTF-16. Before parsing, an encoding declaration must agree
+with the bytes, including any stated UTF-16 byte order. Unsupported
+encodings, NUL, DOCTYPE, entity declarations, include tags and processing
+instructions other than the exact targets xml and xpacket are rejected.
 This conservative check also applies inside comments. The XML parser
 allows 64 nested elements including the root. Unsafe, malformed or deeper
 packets give invalid-in-file. No reference is followed.
+
+Read one RDF graph, either bare or directly inside an XMP xmpmeta
+wrapper. Only its direct Description children supply document properties.
+Nested descriptions do not contribute. A single Description may omit
+rdf:about. Otherwise each must give an empty rdf:about. Ambiguous
+subjects, including explicit XML bases on the wrapper, graph or
+description, make the packet unknown.
 
 Properties use namespace URIs on RDF Description elements. Dublin Core
 title and description take the x-default Alt text. Creator takes the Seq
 in order. Attribute forms supply a single text or one creator. PDF
 Keywords, Producer and Trapped and XMP CreatorTool, CreateDate, ModifyDate
-and MetadataDate take simple values. Conflicting occurrences make only
-that property unknown. Dates retain the UTF-8 bytes of the property text,
+and MetadataDate take simple values. Empty literals remain empty.
+Resource references, qualifiers other than xml:lang on Alt items,
+structured literals, mixed text around arrays or items, and conflicting
+occurrences make only that property unknown.
+
+Dates retain the UTF-8 bytes of the property text,
 including fractional seconds. Read year, optional month and day, then
 optional T and hour:minute with optional seconds and decimal fraction.
 Z and signed HH:MM are offsets. An absent offset remains None.

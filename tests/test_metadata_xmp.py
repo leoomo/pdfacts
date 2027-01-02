@@ -146,3 +146,150 @@ def test_only_nfc():
     assert pairs["subject"] is False
     assert pairs["author"] is False
     assert isinstance(pairs["producer"], p.Unknown)
+
+
+def declared(encoding, codec="utf-8"):
+    xml = (
+        f"""<?xml version="1.0" encoding = '{encoding}'?>""" + packet(attrs='d:title="é"').decode()
+    )
+    if codec == "utf-8":
+        return xml.encode()
+    return ("\ufeff" + xml).encode(codec)
+
+
+@pytest.mark.parametrize(
+    "encoding,codec",
+    [
+        ("ISO-8859-1", "utf-8"),
+        ("UTF-16", "utf-8"),
+        ("not-an-encoding", "utf-8"),
+        ("UTF-8", "utf-16-le"),
+        ("UTF-16BE", "utf-16-le"),
+        ("UTF-16LE", "utf-16-be"),
+    ],
+)
+def test_conflicting_declarations_are_invalid(encoding, codec):
+    result = xmp(declared(encoding, codec))
+    assert isinstance(result, p.Unknown)
+    assert result.reason is p.UnknownReason.INVALID
+    title = next(c for c in p.compare_metadata(read(b"/Title <e9>"), result) if c.field == "title")
+    assert isinstance(title.equal, p.Unknown)
+
+
+@pytest.mark.parametrize(
+    "encoding,codec",
+    [
+        ("utf-8", "utf-8"),
+        ("UTF-16", "utf-16-le"),
+        ("UTF-16BE", "utf-16-be"),
+        ("utf-16le", "utf-16-le"),
+    ],
+)
+def test_matching_declaration(encoding, codec):
+    assert xmp(declared(encoding, codec)).title == "é"
+
+
+@pytest.mark.parametrize("instruction", [b"<?XPACKET ignored?>", b"<?xpAcKEt?>"])
+def test_pi_targets_are_case_sensitive(instruction):
+    assert xmp(instruction + packet()).reason is p.UnknownReason.INVALID
+
+
+@pytest.mark.parametrize("attribute", ['r:resource="urn:unused"', 'r:nodeID="id"', 'r:value="x"'])
+def test_nonliteral_properties_never_equal_empty_strings(attribute):
+    body = f"""<p:Producer {attribute}/>
+        <d:creator><r:Seq><r:li {attribute}/></r:Seq></d:creator>
+        <d:title><r:Alt><r:li xml:lang="x-default" {attribute}/></r:Alt></d:title>"""
+    value = xmp(packet(body, 'p:Keywords="kept"'))
+    assert value.keywords == "kept"
+    for field in (value.producer, value.creators, value.title):
+        assert field.reason is p.UnknownReason.INVALID
+    pairs = p.compare_metadata(read(b"/Producer () /Author () /Title ()"), value)
+    for pair in pairs:
+        if pair.field in ("producer", "author", "title"):
+            assert isinstance(pair.equal, p.Unknown)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "extra<r:Seq/>",
+        "<r:Seq/>extra",
+        "<r:Seq>extra<r:li>A</r:li></r:Seq>",
+        "<r:Seq><r:li>A</r:li>extra</r:Seq>",
+        '<r:Seq r:nodeID="id"/>',
+        '<r:Seq><r:li r:parseType="Resource"/></r:Seq>',
+    ],
+)
+def test_reject_mixed_and_qualified_containers(content):
+    result = xmp(packet(f"<d:creator>{content}</d:creator>"))
+    assert result.creators.reason is p.UnknownReason.INVALID
+
+
+def test_empty_literals_are_distinct_from_resources():
+    result = xmp(
+        packet("""<p:Producer/>
+        <d:creator> <r:Seq> <r:li/> </r:Seq> </d:creator>
+        <d:title><r:Alt><r:li xml:lang="x-default"/></r:Alt></d:title>""")
+    )
+    assert result.producer == result.title == ""
+    assert result.creators == ("",)
+
+
+@pytest.mark.parametrize("top", [None, "Top"])
+@pytest.mark.parametrize("wrapper", [False, True])
+def test_nested_description_is_not_the_document(top, wrapper):
+    attrs = 'r:about=""' + (' p:Producer="Top"' if top else "")
+    raw = packet(
+        '<q:Other xmlns:q="urn:synthetic"><r:Description p:Producer="Nested"/></q:Other>', attrs
+    )
+    if wrapper:
+        raw = b'<w:xmpmeta xmlns:w="adobe:ns:meta/">' + raw + b"</w:xmpmeta>"
+    assert xmp(raw).producer == top
+
+
+@pytest.mark.parametrize("subject", ['r:about="urn:other"', 'r:nodeID="other"', 'r:ID="other"', ""])
+def test_ambiguous_subjects_are_not_combined(subject):
+    data = packet(attrs='r:about="" p:Producer="Top"').replace(
+        b"</r:RDF>", f'<r:Description {subject} p:Keywords="Other"/></r:RDF>'.encode()
+    )
+    assert xmp(data).reason is p.UnknownReason.INVALID
+
+
+def test_same_document_conflict_stays_local():
+    data = packet(attrs='r:about="" p:Producer="Top"').replace(
+        b"</r:RDF>", b'<r:Description r:about="" p:Producer="Other" p:Keywords="ok"/></r:RDF>'
+    )
+    value = xmp(data)
+    assert value.producer.reason is p.UnknownReason.INVALID
+    assert value.keywords == "ok"
+
+
+def test_invalid_xmp_date_obeys_public_equality():
+    value = xmp(packet(attrs='x:CreateDate="27" x:ModifyDate="28"'))
+    a, b = value.create_date, value.modify_date
+    assert a.written == b"27" and b.written == b"28"
+    assert len({a, b, p.Unknown(a.reason, a.detail)}) == 1
+
+
+@pytest.mark.parametrize("where", [b"<r:RDF", b"<r:Description"])
+def test_explicit_base_can_redirect_an_empty_subject(where):
+    data = packet(attrs='r:about="" p:Producer="other"').replace(
+        where, where + b' xml:base="urn:elsewhere"'
+    )
+    assert xmp(data).reason is p.UnknownReason.INVALID
+
+
+def test_preflight_validates_declaration_and_pi_before_parser(monkeypatch):
+    from pdfacts.metadata import xmp as reader
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the XML parser must not start")
+
+    monkeypatch.setattr(reader.ET, "XMLParser", unexpected)
+    for data in (
+        declared("ISO-8859-1"),
+        declared("UTF-16LE", "utf-16-be"),
+        b"<?XPACKET ignored?>" + packet(),
+        b"<?xpAcKEt?>" + packet(),
+    ):
+        assert xmp(data).reason is p.UnknownReason.INVALID
