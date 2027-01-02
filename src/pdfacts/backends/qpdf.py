@@ -20945,7 +20945,22 @@ class _AnnotationScan:
             return (AnnotationIdentity(kind, ordered, None),)
         return tuple(AnnotationIdentity(kind, ordered, key) for key in self.field_names(item, path))
 
-    def field_names(self, widget, path):
+    def action_target(self, item, path):
+        # Indirect targets are checked by the incoming edge and content
+        # checks. Strings must be checked before the walk skips scalars.
+        if _bookmark_ref(item) is not None:
+            return
+        if not isinstance(item, pikepdf.String):
+            raise EngineFailure(FailureKind.FORMAT, f"unproved field target at {path}")
+        raw = bytes(item)
+        self.charge(len(raw), path)
+        text = self.decode(raw)
+        if text is None:
+            raise EngineFailure(FailureKind.FORMAT, f"unreadable field target at {path}")
+        if raw in self.removed_fields or text in self.removed_fields:
+            raise EngineFailure(FailureKind.FORMAT, f"{path} names a removed field")
+
+    def field_names(self, widget, path, *, require_type=False):
         written = []
         decoded = []
         seen = set()
@@ -20962,6 +20977,8 @@ class _AnnotationScan:
                 seen.add(field.objgen)
                 if depth:
                     self.owners.add(field.objgen)
+            if "/FT" in field:
+                require_type = False
             part = field.get("/T")
             if part is not None:
                 if not isinstance(part, pikepdf.String):
@@ -20979,6 +20996,10 @@ class _AnnotationScan:
                     if text:
                         decoded.append(text)
             if "/Parent" not in field:
+                if require_type:
+                    # An ordinary annotation can have an author and a
+                    # parent without being a field.
+                    return None
                 name = b".".join(reversed(written))
                 if self.decode is None:
                     return (name,)
@@ -20995,33 +21016,57 @@ class _AnnotationScan:
         raise EngineFailure(FailureKind.FORMAT, f"excessive {path}/Parent depth")
 
 
+def _state_bytes(name, path):
+    if name is None:
+        return None
+    if isinstance(name, pikepdf.Name) and (raw := _name_bytes(name)):
+        return raw
+    raise EngineFailure(FailureKind.FORMAT, f"invalid button state at {path}")
+
+
 def _has_state_stream(normal, name):
-    return (
-        isinstance(name, pikepdf.Name)
-        and isinstance(normal, pikepdf.Dictionary)
-        and isinstance(normal.get(name), pikepdf.Stream)
-    )
+    # A Name lookup uses the original bytes, including non-UTF-8 names.
+    return isinstance(normal, pikepdf.Dictionary) and isinstance(normal.get(name), pikepdf.Stream)
 
 
 def _check_button_appearances(field, lost, path):
-    """The names in /AP/N alone do not prove a state can be shown."""
+    """Prove displayability and, for radios, the original selected /Kids slot."""
     flags = _inherited(field, "/Ff")
     if type(flags) is int and flags & 65536:  # Pushbutton.
         return
+    radio = type(flags) is int and bool(flags & 32768)
     value = _inherited(field, "/V")
+    raw = _state_bytes(value, path + "/V")
     shown = value is None
+    selected = None
     for i, widget in enumerate(field.Kids):
-        if i in lost:
+        if i in lost and not radio:
             continue
+        at = f"{path}/Kids[{i}]/AS"
+        state = widget.get("/AS")
+        current = _state_bytes(state, at)
         ap = widget.get("/AP")
         normal = ap.get("/N") if isinstance(ap, pikepdf.Dictionary) else None
-
-        if "/AS" in widget and not _has_state_stream(normal, widget.AS):
-            raise EngineFailure(FailureKind.FORMAT, f"{path}/Kids[{i}]/AS has no /AP/N stream")
-        if not shown and _has_state_stream(normal, value):
-            shown = True
+        if i not in lost:
+            if state is not None and not _has_state_stream(normal, state):
+                raise EngineFailure(FailureKind.FORMAT, f"{at} has no /AP/N stream")
+            if not shown and _has_state_stream(normal, value):
+                shown = True
+        if not radio:
+            continue
+        # A shared on-name does not transfer the deleted kid's /Opt
+        # entry to its neighbour. Even without /V an on /AS selects it.
+        if current is None:
+            if raw not in (None, b"Off") and _has_state_stream(normal, value):
+                raise EngineFailure(FailureKind.FORMAT, f"ambiguous {path}/V at missing {at}")
+        elif current != b"Off":
+            if i in lost or selected is not None or (raw is not None and raw != current):
+                raise EngineFailure(FailureKind.FORMAT, f"lost or ambiguous {path}/V at {at}")
+            selected = i
     if not shown:
         raise EngineFailure(FailureKind.FORMAT, f"{path}/V has no remaining /AP/N stream")
+    if radio and raw not in (None, b"Off") and selected is None:
+        raise EngineFailure(FailureKind.FORMAT, f"{path}/V has no selected radio widget")
 
 
 def _selection_forms(pdf, slots, scan):
@@ -21142,11 +21187,9 @@ def _form_edges(pdf, pages, forms):
     A direct array is identified by its slot in the nearest indirect
     holder. Protect an indirect array itself as well as each cut slot.
     """
-    if not forms.cuts:
-        return {}
-    form = pdf.Root.AcroForm
+    form = pdf.Root.get("/AcroForm")
     edges = {}
-    if form.is_indirect:
+    if forms.cuts and form.is_indirect:
         edges[form.objgen] = {(pdf.Root.objgen, "/AcroForm")}
     removed = {ref for ref, _, _ in forms.removed}
     for cut in forms.cuts:
@@ -21185,9 +21228,12 @@ def _form_edges(pdf, pages, forms):
                 edges[array.objgen] = {location}
                 location = (array.objgen,)
             holders[page] = location
-        if ref not in edges:
+        # A direct widget can only be shared through its holder. An
+        # unlisted indirect widget has no authorised tree slots.
+        if forms.cuts and ref not in edges:
             raise EngineFailure(FailureKind.FORMAT, f"unproved page {page}/Annots[{slot}]")
-        edges[ref].add((*holders[page], f"[{slot}]"))
+        if ref is not None:
+            edges.setdefault(ref, set()).add((*holders[page], f"[{slot}]"))
     return edges
 
 
@@ -21297,12 +21343,13 @@ def _preflight_selection(pdf, pages, plan, decode):
         names = root.get("/Names")
         if isinstance(names, pikepdf.Dictionary) and "/JavaScript" in names:
             raise EngineFailure(FailureKind.FORMAT, "removed field with /Names/JavaScript")
-    if forms.cuts:
+    if forms.widgets:
         _check_page_references(
             pdf,
             set(pages),
             form_edges=_form_edges(pdf, pages, forms),
-            refuse_scripts=bool(forms.removed),
+            removed_fields={name for _, raw, text in forms.removed for name in (raw, text)},
+            decode=decode if forms.removed else None,
         )
     if blocked or owners:
         # Only the widgets proved above may also occur in the field tree.
@@ -21493,6 +21540,33 @@ def _reference_children(obj, catalog):
         yield from obj.items()
 
 
+def _selection_role(source, role, step, obj, scan, path):
+    """Distinguish action operands and field children even through aliases."""
+    if role == "targets":
+        scan.action_target(obj, path)
+    elif role == "action" and (
+        step == "/Fields" or (step == "/T" and _subtype_is(source.get("/S"), b"Hide"))
+    ):
+        if isinstance(obj, pikepdf.Array):
+            return "targets"
+        scan.action_target(obj, path)
+    elif step == "/AA":
+        return "additional"
+    elif (
+        step in ("/A", "/OpenAction")
+        or role == "additional"
+        or (role == "action" and (step == "/Next" or isinstance(source, pikepdf.Array)))
+    ):
+        return "action"
+    elif step == "/Kids" and (role == "field" or "/FT" in source):
+        return "field-kids"
+    elif role == "field-kids":
+        return "field"
+    if isinstance(obj, pikepdf.Dictionary) and _subtype_is(obj.get("/Type"), b"Action"):
+        return "action"
+    return None
+
+
 def _check_page_references(
     pdf,
     kept,
@@ -21503,7 +21577,6 @@ def _check_page_references(
     removed_annotations=(),
     removed_fields=(),
     form_edges=None,
-    refuse_scripts=False,
     decode=None,
     terminals=(),
     isolated=(),
@@ -21552,20 +21625,11 @@ def _check_page_references(
                 name = None
             if name in removed_names:
                 raise EngineFailure(FailureKind.FORMAT, f"{path} names a removed destination")
+        child_role = None
+        if removed_fields:
+            child_role = _selection_role(source, role, step, obj, scan, path)
         if not isinstance(obj, (pikepdf.Stream, pikepdf.Dictionary, pikepdf.Array)):
             continue
-        # A shared dictionary may have been seen first outside an action.
-        # Follow /Next only in action context, including arrays of actions.
-        child_role = None
-        if refuse_scripts:
-            if step == "/AA":
-                child_role = "additional"
-            elif (
-                step in ("/A", "/OpenAction")
-                or role == "additional"
-                or (role == "action" and (step == "/Next" or isinstance(source, pikepdf.Array)))
-            ):
-                child_role = "action"
         location = (*holder, step) if form_edges else ()
         if obj.is_indirect:
             if form_edges and obj.objgen in form_edges and location not in form_edges[obj.objgen]:
@@ -21606,13 +21670,22 @@ def _check_page_references(
         ):
             key = "/JS" if "/JS" in obj else "/S"
             raise EngineFailure(FailureKind.FORMAT, f"removed field with JavaScript at {path}{key}")
-        # Widget names are checked once, in the annotation scan below.
-        if (
-            removed_fields
-            and not _subtype_is(obj.get("/Subtype"), b"Widget")
-            and ("/FT" in obj or ("/T" in obj and ("/Subtype" not in obj or "/Kids" in obj)))
-        ):
-            scan.field_names(obj, path)
+        if _subtype_is(obj.get("/Type"), b"Page") and obj.objgen not in kept:
+            raise EngineFailure(
+                FailureKind.FORMAT, f"{path} refers to a page outside the page tree"
+            )
+        # On the original graph the removed objects are present by
+        # design. The content scan below belongs to the reopened copy.
+        if form_edges:
+            continue
+        if removed_fields and not _subtype_is(obj.get("/Subtype"), b"Widget"):
+            # A Hide action's /T is a target, unless the dictionary also
+            # has a field role. A stray /Subtype cannot hide inherited /FT.
+            hide = child_role == "action" and _subtype_is(obj.get("/S"), b"Hide")
+            if "/FT" in obj or child_role == "field" or ("/T" in obj and "/Kids" in obj):
+                scan.field_names(obj, path)
+            elif "/T" in obj and ("/Parent" in obj or (not hide and "/Subtype" not in obj)):
+                scan.field_names(obj, path, require_type="/Subtype" in obj or hide)
         if scan is not None and "/Subtype" in obj:
             if removed_annotations and "/Rect" in obj:
                 if any(key in removed_annotations for key in scan.identity(obj, path)):
@@ -21624,10 +21697,6 @@ def _check_page_references(
                 # removed annotation to compare against.
                 scan.charge(len(b"Widget"), path)
                 scan.field_names(obj, path)
-        if _subtype_is(obj.get("/Type"), b"Page") and obj.objgen not in kept:
-            raise EngineFailure(
-                FailureKind.FORMAT, f"{path} refers to a page outside the page tree"
-            )
     if owner_path is not None:
         raise EngineFailure(FailureKind.FORMAT, f"{owner_path} owns a widget on a removed page")
 

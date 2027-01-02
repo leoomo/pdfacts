@@ -5957,6 +5957,14 @@ deleted page is still unsupported. A widget outside the field tree can
 leave with its page under the original ownership checks. This alone
 does not count as removal of a field from the tree.
 
+The reference check includes unlisted widgets and links on omitted
+pages. Before writing and on reopening, the session checks action
+targets, including /Fields in ResetForm and SubmitForm, /T in Hide
+and actions in /Next chains. A reference to a deleted field, a string
+matching its raw or strictly decoded full name, or an unreadable target
+prevents the edit. A Hide target can name a retained widget. The
+session does not rewrite these actions.
+
 Selection refuses /AcroForm/XFA. If a whole field would be removed, it
 also refuses a /Names/JavaScript tree or a JavaScript action under /A,
 /AA or /OpenAction, including /Next chains and arrays. Reducing a field
@@ -5966,15 +5974,22 @@ executed.
 A reduced field needs one page placement per remaining widget. A radio
 button or checkbox needs a remaining normal appearance stream for its
 /V state and for each retained widget's own /AS on that widget, where
-present. When a button has /Opt, the session removes the same slots as
-in /Kids. This requires a local array with one string per kid. Choice
-field options stay unchanged.
+present. State names are compared by their bytes. Checkboxes may
+share an on-state. For radios the session also checks which original
+kid is on, using /AS even without /V. Losing the selected kid or an
+ambiguous selection prevents the edit, even if another kid has the
+same on-state. A non-Off /V must agree with the selected kid.
+When a button has /Opt, the session removes the same slots as in /Kids.
+This requires a local array with one string per kid. Choice field
+options stay unchanged.
 
 The reopened graph must contain no removed field, comparing both raw
 and decoded full names as for widgets. A match in either spelling can
 therefore prevent selection even for distinct fields. The session
-compares `fields()` and each kept page's `widgets()` with the projected
-input facts, including the names, types, values, flags and exports.
+checks inherited field types through /Parent and follows field /Kids
+even when an extra /Subtype is present. It compares `fields()` and
+each kept page's `widgets()` with the projected input facts, including
+inherited types, values and flags, names, states and exports.
 Page and annotation positions, covering positions, kid indices and kid
 counts reflect the reported removals and page order. The graph check
 binds references across object renumbering and checks the retained
