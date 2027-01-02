@@ -390,7 +390,8 @@ The maintainer chose these on 2027-01-02, after the gap audit that followed
 1.1 (#744). They were measured on page 0, and for selection on whole
 documents, of the 104 forms and the 67 general documents, three of which
 raise the expected DamagedFileError on open: a quarter turn and a crop
-(#745), and reversing, keeping page 0 and dropping the last page (#746).
+(#745), and reversing, keeping page 0 and, where there are at least two
+pages, dropping the last page (#746).
 Each success was verified; each refusal has a stated reason; the three
 platforms agreed on every result. Removing a page that carries form fields
 or is referenced from the structure tree is refused. The maintainer

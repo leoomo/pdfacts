@@ -33,8 +33,8 @@ revisions where a check needs them.
 > bookmarks, page labels and document metadata can be read; the edit
 > session can fill and flatten forms, place text, images and marks on
 > any page, and turn, crop and select pages. A change that breaks
-> callers now needs a new major version — see [Versioning](#versioning)
-> and
+> callers now needs a new major version — see
+> [Versioning](#versioning) and
 > [ROADMAP.md](https://github.com/leoomo/pdfacts/blob/main/ROADMAP.md)
 > for what is planned and how each step is accepted.
 
