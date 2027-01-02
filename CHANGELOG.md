@@ -10,7 +10,8 @@ From 1.0 onward a breaking change requires a new major version.
 
 - `SelectPages` extracts, deletes and reorders pages. `Edited.carried`
   reports the page map and navigation changes in a `PageSelectionReport`
-  (#746).
+  (#746). Selection checks unsupported references before writing,
+  including those in overridden resources and shared outlines.
 - `RotatePage` and `CropPage` edit page geometry in a separate session.
   `PageEditFailedError` reports a refused or unverified change (#745).
 - `xmp_metadata` reads bounded XMP packets, including descriptions with

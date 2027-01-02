@@ -339,6 +339,9 @@ class FeatureAccess:
     def catalog_targets(self) -> CatalogTargets:
         return _qpdf_call(self._page_editor().catalog_targets)
 
+    def check_selection_source(self, plan: Selection) -> None:
+        _qpdf_call(lambda: self._page_editor().check_selection_source(plan))
+
     def write_selection(self, plan: Selection) -> bytes:
         return _qpdf_call(lambda: self._page_editor().write_selection(plan))
 
