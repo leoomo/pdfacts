@@ -1078,3 +1078,15 @@ def test_a_cycle_in_a_removed_widgets_ancestry_is_unprovable():
     )
     with pytest.raises(p.PageEditFailedError, match="/Parent"):
         edit(data, 0, 2)
+
+
+def test_reopen_uses_the_full_name_even_when_the_ancestry_is_flattened():
+    data = document(
+        annotations={
+            0: b"/Annots [<< /Subtype /Widget /Rect [40 40 20 20] /T (one.leaf) >>]",
+            1: b"/Annots [<< /Subtype /Widget /Rect [20 20 40 40] /T (leaf) /Parent 9 0 R >>]",
+        },
+        extra={9: b"<< /T (one) >>"},
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Annots.*matches"):
+        edit(data, 0)
