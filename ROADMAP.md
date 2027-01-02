@@ -345,11 +345,20 @@ both verified copies and refusals by reason. For images, repeat the run
 with a constructed 64 by 32 RGB PNG in a centred 64 by 32 box.
 The maintainer authorized version 1.1.0 on 2027-01-01 (#712).
 
+## 1.2 Form preview and text search
+
+The maintainer chose these on 2027-01-01, after the gap audit that followed
+1.1. `Page.render(widgets=True)` draws form fields for display, through a
+document of its own (#714). `find_text` searches one page's lines by one
+rule set and ties each match to its glyphs (#715). The preview's acceptance
+run on page 0 of the 104 forms, and the search's on page 0 of the forms and
+general documents, agreed on all three platforms. The maintainer authorized
+version 1.2.0 on 2027-01-02 (#721).
+
 ## 1.3 Navigation
 
 Read destinations, links and bookmarks in document order. Compare resolved targets
 with PDFium and report ambiguity without following any action.
-
 
 ## After 1.0
 
