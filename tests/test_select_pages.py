@@ -437,3 +437,84 @@ def test_reopened_parent_must_point_to_the_actual_parent(monkeypatch):
     monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: data)
     with pytest.raises(p.PageEditFailedError, match="/Parent"):
         edit(document(), 0, 1, 2)
+
+
+def aliased_bookmark(catalog=b"", annotation=False):
+    return document(
+        catalog=b"/Outlines 9 0 R " + catalog,
+        annotations={0: b"/Annots [10 0 R]"} if annotation else None,
+        extra={
+            9: b"<< /First 10 0 R /Last 10 0 R >>",
+            10: b"<< /Parent 9 0 R /Title (A) /Type /Annot /Subtype /Screen /P 3 0 R "
+            b"/Rect [20 20 40 40] /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+        },
+    )
+
+
+def test_a_bookmark_must_not_strip_an_aliased_annotation_action():
+    with pytest.raises(p.PageEditFailedError, match=r"/Pages/Kids\[0\]/Annots\[0\]"):
+        edit(aliased_bookmark(annotation=True), 0, 2)
+
+
+@pytest.mark.parametrize(
+    "alias", [b"/Alias 10 0 R", b"/Z [10 0 R]", b"/OutlinesAlias << /First 10 0 R >>"]
+)
+def test_a_cleared_item_must_only_have_outline_edges(alias):
+    with pytest.raises(p.PageEditFailedError, match=alias.split()[0].decode()):
+        edit(aliased_bookmark(alias), 0, 2)
+
+
+@pytest.mark.parametrize(
+    "catalog,reason",
+    [
+        (
+            b"/PageLabels << /Nums [0 << /S /D >> 1 << /S /D /Private << /Pg 4 0 R >> >> 2 << /S /D >>] >>",
+            "/PageLabels.*Private",
+        ),
+        (b"/Dests << /x << /D [4 0 R /Fit] /Private << /Pg 4 0 R >> >> >>", "/Dests.*Private"),
+        (
+            b"/Names << /Dests << /Names [(x) << /D [4 0 R /Fit] /Private << /Pg 4 0 R >> >>] >> >>",
+            "/Names/Dests.*Private",
+        ),
+        (b"/OpenAction << /S /GoTo /D [4 0 R /Fit] /Extra 4 0 R >>", "/OpenAction/Extra"),
+    ],
+)
+def test_unhandled_edges_are_checked_before_discard(catalog, reason):
+    with pytest.raises(p.PageEditFailedError, match=reason):
+        edit(document(catalog=catalog), 0, 2)
+
+
+def test_cleared_bookmark_action_has_an_unsupported_edge():
+    data = document(
+        catalog=b"/Outlines 9 0 R",
+        extra={
+            9: b"<< /First 10 0 R /Last 10 0 R >>",
+            10: b"<< /Parent 9 0 R /Title (A) /A << /S /GoTo /D [4 0 R /Fit] /Private 4 0 R >> >>",
+        },
+    )
+    with pytest.raises(p.PageEditFailedError, match="/Outlines.*A/Private"):
+        edit(data, 0, 2)
+
+
+@pytest.mark.parametrize("value", [b"42", b"10 0 R", b"4 0 R"])
+def test_path_limit_precedes_leaf_identity_and_dangling_checks(value):
+    data = document(
+        extra={9: b"<< /A 10 0 R /" + b"z" * 8200 + b" " + value + b" >>", 10: b"<< >>"}
+    )
+    data = data.replace(b"/Root 1 0 R >>", b"/Root 1 0 R /Info 9 0 R >>")
+    with pytest.raises(p.PageEditFailedError, match="bound.*trailer/Info") as exc:
+        edit(data, 0, 2)
+    assert len(exc.value.detail) < 256
+
+
+def test_reopen_proves_local_page_entries(monkeypatch):
+    data = document()
+    monkeypatch.setattr(QpdfDocument, "write_selection", lambda *args: data)
+    with pytest.raises(p.PageEditFailedError, match="local"):
+        edit(data, 0, 1, 2)
+
+
+def test_unsupported_label_metadata_must_not_disappear():
+    data = document(catalog=b"/PageLabels << /Nums [0 << /S /D /Private (entry) >>] >>")
+    with pytest.raises(p.PageEditFailedError, match="/PageLabels.*Private"):
+        edit(data, 0, 2)
