@@ -5744,16 +5744,23 @@ wrapper. Only its direct Description children supply document properties.
 Nested descriptions do not contribute. A single Description may omit
 rdf:about. Otherwise each must give an empty rdf:about. Ambiguous
 subjects, including explicit XML bases on the wrapper, graph or
-description, make the packet unknown.
+description, make the packet unknown. Unqualified attributes on a direct
+Description, including about and ID, also make the packet unknown even
+alongside an empty rdf:about.
 
 Properties use namespace URIs on RDF Description elements. Dublin Core
 title and description take the x-default Alt text. Creator takes the Seq
 in order. Attribute forms supply a single text or one creator. PDF
 Keywords, Producer and Trapped and XMP CreatorTool, CreateDate, ModifyDate
 and MetadataDate take simple values. Empty literals remain empty.
-Resource references, qualifiers other than xml:lang on Alt items,
-structured literals, mixed text around arrays or items, and conflicting
-occurrences make only that property unknown.
+Language is inherited from xml:lang until overridden or reset by an empty
+value. Alt items match x-default ignoring ASCII case in the tag only.
+Different texts for that tag make the property unknown. Other literals,
+including creator names and attribute values, are unknown if they have
+an effective language. Resource references, other qualifiers, structured
+literals, mixed text around arrays or items, and conflicting occurrences
+make only that property unknown. Date duplicates are compared as text
+before parsing, so conflicting invalid spellings have no selected value.
 
 Dates retain the UTF-8 bytes of the property text,
 including fractional seconds. Read year, optional month and day, then

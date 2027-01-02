@@ -293,3 +293,93 @@ def test_preflight_validates_declaration_and_pi_before_parser(monkeypatch):
         b"<?xpAcKEt?>" + packet(),
     ):
         assert xmp(data).reason is p.UnknownReason.INVALID
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        'about="urn:other"',
+        'about=""',
+        'ID="other"',
+        'nodeID="other"',
+        'resource="urn:other"',
+        'parseType="Resource"',
+        'type="urn:other"',
+    ],
+)
+@pytest.mark.parametrize("explicit", ["", 'r:about=""'])
+def test_unqualified_subject_is_never_the_document(attribute, explicit):
+    value = xmp(packet(attrs=f'{attribute} {explicit} p:Producer="Y"'))
+    assert isinstance(value, p.Unknown) and value.reason is p.UnknownReason.INVALID
+    pairs = p.compare_metadata(read(b"/Producer (Y)"), value)
+    assert isinstance(next(c.equal for c in pairs if c.field == "producer"), p.Unknown)
+
+
+def test_anonymous_singleton_still_reads():
+    assert xmp(packet(attrs='p:Producer="Y"')).producer == "Y"
+
+
+@pytest.mark.parametrize("second", ["Two", "one", "One"])
+def test_default_language_case_does_not_change_text_comparison(second):
+    body = f"""<d:title><r:Alt><r:li xml:lang="x-default">One</r:li>
+        <r:li xml:lang="X-DEFAULT">{second}</r:li></r:Alt></d:title>"""
+    value = xmp(packet(body, 'p:Producer="kept"'))
+    assert value.producer == "kept"
+    pairs = p.compare_metadata(read(b"/Title (One)"), value)
+    equal = next(c.equal for c in pairs if c.field == "title")
+    if second == "One":
+        assert value.title == "One" and equal is True
+    else:
+        assert value.title.reason is p.UnknownReason.INVALID
+        assert isinstance(equal, p.Unknown)
+
+
+@pytest.mark.parametrize("element", ["r:RDF", "r:Description", "d:description", "r:Alt", "r:li"])
+def test_language_scope(element):
+    raw = packet("<d:description><r:Alt><r:li>Text</r:li></r:Alt></d:description>")
+    start = b"<" + element.encode()
+    value = xmp(raw.replace(start, start + b' xml:lang="X-DeFaUlT"'))
+    assert value.description == "Text"
+
+
+def test_language_on_wrapper_and_local_overrides():
+    raw = packet("""
+        <d:title><r:Alt><r:li>Inherited</r:li>
+          <r:li xml:lang="fr">Autre</r:li><r:li xml:lang="">Reset</r:li></r:Alt></d:title>
+        <d:description xml:lang="fr"><r:Alt><r:li>Ignore</r:li>
+          <r:li xml:lang="X-DEFAULT">Local</r:li></r:Alt></d:description>
+        <p:Producer xml:lang="">Literal</p:Producer>
+        <d:creator><r:Seq xml:lang=""><r:li>A</r:li></r:Seq></d:creator>
+    """)
+    value = xmp(
+        b'<w:xmpmeta xmlns:w="adobe:ns:meta/" xml:lang="x-default">' + raw + b"</w:xmpmeta>"
+    )
+    assert value.title == "Inherited" and value.description == "Local"
+    assert value.producer == "Literal" and value.creators == ("A",)
+
+
+@pytest.mark.parametrize("element", ["r:RDF", "r:Description"])
+def test_inherited_qualifiers_on_simple_values_are_local(element):
+    raw = packet(
+        """<p:Producer>Y</p:Producer>
+        <d:creator><r:Seq><r:li>A</r:li></r:Seq></d:creator>
+        <p:Keywords xml:lang="">kept</p:Keywords>""",
+        'x:CreatorTool="Z"',
+    )
+    start = b"<" + element.encode()
+    value = xmp(raw.replace(start, start + b' xml:lang="x-default"'))
+    for field in (value.producer, value.creator_tool, value.creators):
+        assert field.reason is p.UnknownReason.INVALID
+    assert value.keywords == "kept"
+
+
+def test_differing_invalid_dates_do_not_select_a_spelling():
+    raw = packet(
+        "<x:CreateDate>bad2</x:CreateDate><x:ModifyDate>bad1</x:ModifyDate>",
+        'x:CreateDate="bad1" x:ModifyDate="bad1"',
+    )
+    value = xmp(raw)
+    assert value.packet == raw
+    assert value.create_date.reason is p.UnknownReason.INVALID
+    assert not hasattr(value.create_date, "written")
+    assert value.modify_date.written == b"bad1"

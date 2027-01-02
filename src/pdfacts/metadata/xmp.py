@@ -191,49 +191,67 @@ def _mixed(node) -> bool:
     )
 
 
-def _element(node, key):
-    # An empty element can be a resource or a qualified value. Only a
-    # literal with no qualifiers can supply the empty string here.
-    if node.attrib:
+def _literal(text, language):
+    if language:
+        return _bad("unsupported language-qualified XMP literal")
+    return _scalar(text)
+
+
+def _element(node, key, inherited):
+    # xml:lang applies down the tree. An explicit empty string resets it.
+    language = node.get(_LANG, inherited)
+    if node.attrib.keys() - {_LANG}:
         return _bad("unsupported RDF property attributes")
-    if key in ("title", "description", "creators"):
-        seq = key == "creators"
-        if len(node) != 1 or node[0].tag != _R + ("Seq" if seq else "Alt"):
-            return _bad("invalid RDF container")
-        if node[0].attrib or _mixed(node) or _mixed(node[0]):
-            return _bad("qualified or mixed RDF container")
-        items = []
-        allowed = set() if seq else {_LANG}
-        for item in node[0]:
-            if item.tag != _R + "li" or len(item) or item.attrib.keys() - allowed:
-                return _bad("invalid RDF item")
-            if seq or item.get(_LANG) == "x-default":
-                items.append(item.text or "")
+    if key not in ("title", "description", "creators"):
+        if len(node):
+            return _bad("expected a simple XMP property")
+        return _literal(node.text or "", language)
+
+    seq = key == "creators"
+    if len(node) != 1 or node[0].tag != _R + ("Seq" if seq else "Alt"):
+        return _bad("invalid RDF container")
+    container = node[0]
+    if container.attrib.keys() - {_LANG} or _mixed(node) or _mixed(container):
+        return _bad("qualified or mixed RDF container")
+    language = container.get(_LANG, language)
+    items = []
+    for item in container:
+        if item.tag != _R + "li" or len(item) or item.attrib.keys() - {_LANG}:
+            return _bad("invalid RDF item")
+        tag = item.get(_LANG, language)
         if seq:
-            if any("\ufffd" in v for v in items):
-                return _bad("invalid creator")
-            return tuple(items)
-        if not items:
-            return None
-        return _scalar(items[0]) if len(set(items)) == 1 else _bad("conflicting defaults")
-    if len(node):
-        return _bad("expected a simple XMP property")
-    return _scalar(node.text or "")
+            literal = _literal(item.text or "", tag)
+            if isinstance(literal, Unknown):
+                return literal
+            items.append(literal)
+        elif not tag.isascii():
+            return _bad("non-ASCII language tag")
+        elif tag.lower() == "x-default":
+            items.append(item.text or "")
+    if seq:
+        return tuple(items)
+    if not items:
+        return None
+    return _scalar(items[0]) if len(set(items)) == 1 else _bad("conflicting defaults")
 
 
 def _descriptions(root):
-    """A single document graph, without descending into embedded subjects."""
+    """Direct document descriptions with their effective xml:lang."""
+    language = root.get(_LANG, "")
     if root.tag == "{adobe:ns:meta/}xmpmeta":
         if len(root) != 1 or _mixed(root) or _BASE in root.attrib:
             raise ValueError("expected one XMP graph")
         root = root[0]
+        language = root.get(_LANG, language)
     if root.tag != _R + "RDF" or _mixed(root) or _BASE in root.attrib:
         raise ValueError("expected a document RDF graph")
     for node in root:
         if node.tag != _R + "Description" or _mixed(node):
             raise ValueError("unsupported RDF subject")
-        # A lone description may leave its subject implicit. Never equate
-        # several anonymous subjects, or infer a document from a named one.
+        # Unqualified RDF attributes can identify another subject, even
+        # alongside rdf:about="". Refuse them before inferring a singleton.
+        if any(not attr.startswith("{") for attr in node.attrib):
+            raise ValueError("unqualified attribute on RDF description")
         about = node.get(_R + "about")
         if about is None and len(root) != 1:
             raise ValueError("unidentified subject among multiple RDF descriptions")
@@ -243,29 +261,32 @@ def _descriptions(root):
             or any(attr.startswith(_R) and attr != _R + "about" for attr in node.attrib)
         ):
             raise ValueError("ambiguous RDF document subject")
-    return root
+        yield node, node.get(_LANG, language)
 
 
 def _properties(root):
     found = {}
-    for description in _descriptions(root):
+    for description, language in _descriptions(root):
         entries = []
         for name, value in description.attrib.items():
             if name in _KEYS:
                 key = _KEYS[name]
-                text = _scalar(value)
+                text = _literal(value, language)
                 entries.append(
                     (key, (text,) if key == "creators" and isinstance(text, str) else text)
                 )
         for child in description:
             if child.tag in _KEYS:
                 key = _KEYS[child.tag]
-                entries.append((key, _element(child, key)))
+                entries.append((key, _element(child, key, language)))
         for key, value in entries:
-            if key.endswith("_date") and isinstance(value, str):
-                value = _date(value)
             if found.setdefault(key, value) != value:
                 found[key] = _bad("conflicting XMP property")
+    # Compare spellings first. Different malformed dates can yield equal
+    # Unknown values, since their written bytes are outside that contract.
+    for key, value in found.items():
+        if key.endswith("_date") and isinstance(value, str):
+            found[key] = _date(value)
     return found
 
 
