@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from decimal import Decimal
 
 from pdfacts.annotation.reader import annotations
 from pdfacts.backends.protocols import CheckedTarget, NavigationTarget
 from pdfacts.core.document import Document
 from pdfacts.core.geometry import Point, Quad, Rect
 from pdfacts.core.refs import AnnotationRef, ObjectRef
-from pdfacts.core.strings import Name, decode_name, decode_text_string
+from pdfacts.core.strings import Name, decode_name
 from pdfacts.core.values import Unknown, UnknownReason
 
 
@@ -102,7 +103,7 @@ def _destination(raw, check):
         written = (
             ObjectRef(object_number=n, generation=g),
             decode_name(explicit.mode),
-            *explicit.parameters,
+            *(float(x) if isinstance(x, Decimal) else x for x in explicit.parameters),
         )
     else:
         return Unknown(UnknownReason.INVALID, raw.error or "invalid destination")
@@ -134,8 +135,10 @@ def target_of(raw: NavigationTarget, check: CheckedTarget | None):
             uri = Unknown(UnknownReason.INVALID, "missing or invalid /URI")
         elif check and check.uri is not None and check.uri != raw.uri:
             uri = _different("URI")
+        elif not raw.uri.isascii():
+            uri = Unknown(UnknownReason.INVALID, "non-ASCII /URI")
         else:
-            uri = decode_text_string(raw.uri)
+            uri = raw.uri.decode("ascii")
     elif raw.action == b"GoTo":
         destination = _destination(raw, check)
     return LinkAction(decode_name(raw.action), uri, destination)

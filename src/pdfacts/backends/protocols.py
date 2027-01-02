@@ -1514,7 +1514,7 @@ class ExplicitDestination:
     page: tuple[int, int]
     index: int | None
     mode: bytes
-    parameters: tuple[int | float | None, ...]
+    parameters: tuple[int | Decimal | None, ...]
 
 
 @dataclass(frozen=True, slots=True)
