@@ -2469,9 +2469,13 @@ class PageSelectionReport:
     cleared_bookmarks: tuple[tuple[str, ...], ...] = ()
     removed_destinations: tuple[bytes, ...] = ()
     removed_open_action: bool = False
+    removed_widgets: tuple[tuple[AnnotationRef, str], ...] = ()
+    removed_fields: tuple[str, ...] = ()
+    reduced_fields: tuple[tuple[str, int], ...] = ()
+    removed_calculation_entries: tuple[str, ...] = ()
 ```
 
-Changes to navigation when carrying selected pages to the copy.
+Changes to navigation and forms when carrying selected pages to the copy.
 
 - `page_map`: For each input page its new zero-based index, or None
   if omitted.
@@ -2482,6 +2486,12 @@ Changes to navigation when carrying selected pages to the copy.
 - `removed_destinations`: Removed names as raw bytes in byte order,
   once per distinct name across both destination stores.
 - `removed_open_action`: Whether the opening destination was removed.
+- `removed_widgets`: Input references and full field names in page
+  and annotation order.
+- `removed_fields`: Full names in field tree order, including parents.
+- `reduced_fields`: Full names and remaining widget counts of
+  reduced terminal fields, in field tree order.
+- `removed_calculation_entries`: Full names in input /CO order.
 
 ### PlaceText
 
@@ -2803,7 +2813,7 @@ A file written by the edit session, checked against its operations.
   intersecting markers or screen-only artwork.
   Present on every static copy, even without events.
   None for all other operations.
-- `carried`: Page map and changes to navigation for SelectPages.
+- `carried`: Page map and changes to navigation and forms for SelectPages.
   None for other sessions.
 
 ## Limits

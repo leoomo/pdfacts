@@ -5926,3 +5926,93 @@ opening action and destination entries. The navigation readers check links,
 bookmarks and labels against the input facts mapped to the new indices.
 The session also checks the label range boundaries, styles, prefixes and
 starting numbers.
+
+### Carrying form fields
+
+From 1.6, the following AcroForm slots are exceptions to the restrictions
+on widget ancestry above. Widgets on omitted pages are also listed
+separately. Each removed widget leaves its terminal field's /Kids. A
+merged field and widget leaves its parent's /Kids or the top-level
+/Fields. A terminal field that loses all its widgets leaves the tree,
+as does each parent left with no children. The session removes entries
+for deleted fields from the calculation order /CO.
+
+The four additional tuples of `PageSelectionReport` are empty when the
+corresponding operation made no change.
+
+- `removed_widgets` gives pairs of the input AnnotationRef and the full
+  field name, in input page and /Annots order.
+- `removed_fields` gives the full names of deleted fields in depth-first
+  /Fields and /Kids order, parents before their children.
+- `reduced_fields` gives pairs of full name and remaining widget count,
+  in the same field order, for terminal fields that lost some widgets.
+- `removed_calculation_entries` gives full names in input /CO order,
+  including repeated entries.
+
+The session checks the original graph before removing any slot. A tree
+edit requires unambiguous membership and reciprocal links. An alias
+to a rewritten array or an unsupported reference to a removed field,
+widget or page prevents the edit. A structure element referring to a
+deleted page is still unsupported. A widget outside the field tree can
+leave with its page under the original ownership checks. This alone
+does not count as removal of a field from the tree.
+
+The reference check includes unlisted widgets and links on omitted
+pages. Every edit to the field tree, including a reduction alone,
+checks action targets before writing and on reopening. The slot
+determines each use of a dictionary. The session checks every use
+before skipping a repeated object. An indirect object cannot serve
+two roles. The one exception is a merged terminal field and widget.
+It must occupy a root field slot without a /Parent or a child slot
+with a reciprocal /Parent, have no /Kids, have the name /Widget as
+/Subtype and occur in exactly one page annotation slot. A separate
+widget in /Kids and /Annots serves the same widget role in both.
+Every /CO entry must identify a field in the field tree.
+
+A dictionary cannot override a slot check by declaring a different
+type. Keys in appearance state maps, resource name maps, Type 3
+character procedure maps and named destination maps are user names.
+The session checks their values according to the map, even for names
+such as /T or /AA.
+
+The checks include /Fields in ResetForm and SubmitForm, /T
+in Hide and actions in /Next chains. A reference to a deleted field,
+a string matching its raw or strictly decoded full name, or an
+unreadable target prevents the edit. Strings match complete field
+names only. A field-only dictionary target must have a readable name
+and ancestry and be the retained field itself in /AcroForm /Fields
+or its tree. A dictionary target of Hide must identify an annotation
+or widget in a retained page's /Annots. The session does not rewrite
+these actions.
+
+Selection refuses /AcroForm/XFA. If a whole field would be removed, it
+also refuses a /Names/JavaScript tree or a JavaScript action under /A,
+/AA or /OpenAction, including /Next chains and arrays. Reducing a field
+without removing any field does not trigger this refusal. No script is
+executed.
+
+A reduced field needs one page placement per remaining widget. A radio
+button or checkbox needs a remaining normal appearance stream for its
+/V state and for each retained widget's own /AS on that widget, where
+present. State names are compared by their bytes. Checkboxes may
+share an on-state. For radios the session also checks which original
+kid is on, using /AS even without /V. Losing the selected kid or an
+ambiguous selection prevents the edit, even if another kid has the
+same on-state. A non-Off /V must agree with the selected kid.
+When a button has /Opt, the session removes the same slots as in /Kids.
+This requires a local array with one string per kid. Choice field
+options stay unchanged.
+
+The reopened graph must contain no removed field, comparing both raw
+and decoded full names as for widgets. A match in either spelling can
+therefore prevent selection even for distinct fields. The session
+checks inherited field types through /Parent and follows field /Kids
+even when an extra /Subtype is present. Each field child must point
+back to the exact owner through /Parent. A shared /Kids array is
+checked for each owner. The session compares `fields()` and
+each kept page's `widgets()` with the projected input facts, including
+inherited types, values and flags, names, states and exports.
+Page and annotation positions, covering positions, kid indices and kid
+counts reflect the reported removals and page order. The graph check
+binds references across object renumbering and checks the retained
+arrays against the original object identities.

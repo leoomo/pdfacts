@@ -358,13 +358,20 @@ shorter = select(0, 2)  # delete the middle page
 reversed_copy = select(2, 1, 0)  # reorder
 excerpt = select(1)  # extract one page
 first, rest = select(0), select(1, 2)  # split
-print(shorter.carried)
+report = shorter.carried
+if report is not None:
+    print(report.removed_widgets, report.removed_fields)
+    print(report.reduced_fields, report.removed_calculation_entries)
 ```
 
 Read `carried` before sharing the copy. A deleted target can remove a link,
 a destination name or an opening action, or leave a bookmark without a
-target. A tag or form field still referring to a deleted page prevents
-the edit. Reordering alone keeps those pages available.
+target. A widget leaves with its page. The report lists each field that
+lost all its widgets and gives the remaining count for each reduced field.
+It also lists entries removed from the calculation order. A tag pointing
+to a deleted page or a button value no remaining widget can show prevents
+the edit. Selection refuses XFA, and refuses to remove whole fields when
+the document has JavaScript.
 
 ### Filling forms
 

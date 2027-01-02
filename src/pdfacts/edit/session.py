@@ -74,7 +74,7 @@ class Edited:
       intersecting markers or screen-only artwork.
       Present on every static copy, even without events.
       None for all other operations.
-    - `carried`: Page map and changes to navigation for SelectPages.
+    - `carried`: Page map and changes to navigation and forms for SelectPages.
       None for other sessions.
     """
 

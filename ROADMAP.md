@@ -397,6 +397,10 @@ platforms agreed on every result. Removing a page that carries form fields
 or is referenced from the structure tree is refused. The maintainer
 authorized version 1.5.0 on 2027-01-02 (#752).
 
+## 1.6 Form fields in page selections
+
+Carry AcroForm fields and report widget, field and calculation order changes (#754).
+
 ## After 1.0
 
 Writing annotations, outlines,

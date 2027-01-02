@@ -44,6 +44,7 @@ from pdfacts.backends.protocols import (
     FileStructure,
     FlatPage,
     Flattened,
+    FormSelection,
     FormWriter,
     OtherAnnotation,
     PageAdditions,
@@ -341,7 +342,9 @@ class FeatureAccess:
     def catalog_targets(self) -> CatalogTargets:
         return _qpdf_call(self._page_editor().catalog_targets)
 
-    def check_selection_source(self, plan: Selection) -> frozenset[AnnotationIdentity]:
+    def check_selection_source(
+        self, plan: Selection
+    ) -> tuple[frozenset[AnnotationIdentity], FormSelection]:
         return _qpdf_call(
             lambda: self._page_editor().check_selection_source(plan, strict_text_string)
         )
@@ -350,10 +353,15 @@ class FeatureAccess:
         return _qpdf_call(lambda: self._page_editor().write_selection(plan))
 
     def check_selection(
-        self, removed: tuple[bytes, ...], annotations: frozenset[AnnotationIdentity]
+        self,
+        removed: tuple[bytes, ...],
+        annotations: frozenset[AnnotationIdentity],
+        forms: FormSelection,
     ) -> None:
         _qpdf_call(
-            lambda: self._page_editor().check_selection(removed, annotations, strict_text_string)
+            lambda: self._page_editor().check_selection(
+                removed, annotations, forms, strict_text_string
+            )
         )
 
     def write_geometry(self, rotations: dict[int, int], crops: dict[int, ExactBox]) -> bytes:

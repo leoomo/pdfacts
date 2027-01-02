@@ -4,6 +4,16 @@ Every change to the public interface or to a convention is recorded here.
 Before 1.0 the interface changed in ways that broke callers.
 From 1.0 onward a breaking change requires a new major version.
 
+## Unreleased
+
+### Added
+
+- `SelectPages` carries AcroForm fields across page deletions (#754).
+  `PageSelectionReport` lists removed widgets, removed and reduced
+  fields, and entries removed from the calculation order. Selection
+  refuses XFA and refuses to remove whole fields in the presence of
+  JavaScript.
+
 ## 1.5.0 (2027-01-02)
 
 A minor release: it adds page operations to the edit session, turning and
