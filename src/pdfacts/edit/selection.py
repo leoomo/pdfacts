@@ -320,13 +320,13 @@ def _check_reduction(field, kept, count, path):
     available = set()
     for item in kept:
         at = f"page {item.ref.page_index}/Annots[{item.ref.annotation_index}]"
-        states = _known(item.states, at + "/AP/N") or ()
+        states = {name.raw for name in (_known(item.states, at + "/AP/N") or ())}
         state = _known(item.state, at + "/AS")
-        if state is not None and state not in states:
+        if state is not None and state.raw not in states:
             raise PageEditFailedError(detail=f"{at}/AS has no remaining appearance")
         available.update(states)
     value = _known(field.value, path + "/V")
-    if value is not None and value not in available:
+    if value is not None and value.raw not in available:
         raise PageEditFailedError(detail=f"{path}/V has no remaining appearance")
 
 
